@@ -1,12 +1,27 @@
 import { Link } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
 
 import { Logo } from "@/components/brand/logo";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
-import { lovable } from "@/integrations/lovable-client";
+import { supabase } from "@/integrations/supabase/client";
 
 export function SiteHeader() {
-  const { data: session } = lovable.auth.useSession();
+  const [session, setSession] = useState<import("@supabase/supabase-js").Session | null>(null);
+
+  useEffect(() => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      setSession(session);
+    });
+
+    // Get initial session
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data?.session ?? null);
+    });
+
+    return () => subscription.unsubscribe();
+  }, []);
+
   return (
     <header className="sticky top-0 z-40 border-b border-border bg-background/85 backdrop-blur-md h-20">
       <a

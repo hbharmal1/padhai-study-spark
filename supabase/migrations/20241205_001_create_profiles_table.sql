@@ -3,7 +3,9 @@
 
 CREATE TABLE IF NOT EXISTS public.profiles (
   user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE PRIMARY KEY,
-  display_name TEXT,
+  full_name TEXT,
+  email TEXT,
+  avatar_url TEXT,
   preferred_language TEXT DEFAULT 'english',
   theme TEXT DEFAULT 'system',
   created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc', now()),

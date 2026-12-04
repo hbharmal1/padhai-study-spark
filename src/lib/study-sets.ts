@@ -266,7 +266,7 @@ export const profileQuery = (userId: string) =>
     queryFn: async () => {
       const { data, error } = await supabase
         .from("profiles")
-        .select("display_name, preferred_language, theme")
+        .select("full_name, email, avatar_url, preferred_language, theme")
         .eq("user_id", userId)
         .maybeSingle();
       if (error) throw new Error("Could not load your profile.");
@@ -282,12 +282,26 @@ export async function saveProfile(
   const { error } = await supabase.from("profiles").upsert(
     {
       user_id: userId,
-      display_name: values.displayName || null,
+      full_name: values.displayName || null,
       preferred_language: values.preferredLanguage,
     },
     { onConflict: "user_id" },
   );
   if (error) throw new Error("Could not save your settings.");
+}
+
+/** Creates or updates profile from Supabase Auth user (for OTP/OAuth flows). */
+export async function upsertProfileFromAuthUser(user: import("@supabase/supabase-js").User): Promise<void> {
+  const { error } = await supabase.from("profiles").upsert(
+    {
+      user_id: user.id,
+      full_name: user.user_metadata?.full_name ?? user.user_metadata?.name ?? null,
+      email: user.email ?? null,
+      avatar_url: user.user_metadata?.avatar_url ?? user.user_metadata?.picture ?? null,
+    },
+    { onConflict: "user_id" },
+  );
+  if (error) throw new Error("Could not create or update profile.");
 }
 
 /** Saves the theme choice on the account so it follows the person across devices. */

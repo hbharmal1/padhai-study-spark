@@ -10,23 +10,16 @@ import {
 } from "@tanstack/react-router";
 import { createServerFn } from "@tanstack/react-start";
 import { ThemeProvider } from "next-themes";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { Toaster } from "@/components/ui/sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { ThemeSync } from "@/components/theme-sync";
 import { DEFAULT_THEME, THEME_STORAGE_KEY } from "@/lib/theme";
+import { upsertProfileFromAuthUser } from "@/lib/study-sets";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
-
-const getClientSessionFn = createServerFn({ method: "GET" }).handler(async () => {
-  const { getRequest, setResponseHeader } = await import("@tanstack/react-start/server");
-  const { lovable: lovableServer } = await import("@/integrations/lovable.server");
-  setResponseHeader("Cache-Control", "private, no-store");
-  const request = getRequest();
-  return request ? lovableServer.auth.getClientSession({ request }) : null;
-});
 
 function NotFoundComponent() {
   return (
@@ -90,9 +83,6 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   head: () => ({
-    // Replace these placeholders with the app's name and description when first building the app.
-    // Each content route, / included, must still set its own head(). Never add og:image or
-    // twitter:image here: every page without its own would inherit the root's preview image.
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
@@ -129,12 +119,10 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     ],
   }),
   headers: () => ({ "Cache-Control": "private, no-store" }),
-  beforeLoad: async () => ({
-    session: await getClientSessionFn().catch((error) => {
-      console.error("Failed to load the session", error);
-      return null;
-    }),
-  }),
+  beforeLoad: async () => {
+    const { data: { session } } = await supabase.auth.getSession();
+    return { session };
+  },
   shellComponent: RootShell,
   component: RootComponent,
   notFoundComponent: NotFoundComponent,
@@ -157,9 +145,48 @@ function RootShell({ children }: { children: ReactNode }) {
 
 function RootComponent() {
   const { queryClient, session } = Route.useRouteContext();
+  const [mounted, setMounted] = useState(false);
+
+  // Set up auth state listener on mount
+  useEffect(() => {
+    setMounted(true);
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
+      if (event === "SIGNED_IN" && session?.user) {
+        // Create or update profile from auth user
+        try {
+          await upsertProfileFromAuthUser(session.user);
+        } catch (error) {
+          console.error("Failed to upsert profile:", error);
+        }
+      }
+      // The router will automatically handle redirects based on session
+    });
+
+    return () => {
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  // Don't render children until client-side hydration is complete
+  // This prevents SSR mismatch with next-themes
+  if (!mounted) {
+    return (
+      <ThemeProvider
+        attribute="class"
+        defaultTheme={DEFAULT_THEME}
+        enableSystem
+        storageKey={THEME_STORAGE_KEY}
+      >
+        <QueryClientProvider client={queryClient}>
+          <Outlet />
+          <Toaster richColors position="top-center" />
+        </QueryClientProvider>
+      </ThemeProvider>
+    );
+  }
 
   return (
-    // Renders its own script first, so the saved theme is applied before the page paints.
     <ThemeProvider
       attribute="class"
       defaultTheme={DEFAULT_THEME}

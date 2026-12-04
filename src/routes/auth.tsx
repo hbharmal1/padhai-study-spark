@@ -4,11 +4,15 @@ import { AlertCircle, Mail } from "lucide-react";
 import { Logo } from "@/components/brand/logo";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useAuthActions } from "@/hooks/use-auth-actions";
+import { AuthOtpForm } from "@/components/auth/AuthOtpForm";
+import { GoogleAuthButton } from "@/components/auth/GoogleAuthButton";
+import { AuthDivider } from "@/components/auth/AuthDivider";
 
-type AuthSearch = { mode?: "signup"; error?: string; error_description?: string };
+type AuthSearch = {
+  mode?: "signup";
+  error?: string;
+  error_description?: string;
+};
 
 export const Route = createFileRoute("/auth")({
   validateSearch: (s: Record<string, unknown>): AuthSearch => {
@@ -28,7 +32,7 @@ export const Route = createFileRoute("/auth")({
       { title: "Log in or sign up — PadhAI" },
       { name: "description", content: "Log in to PadhAI or create a free account with email or Google." },
       { property: "og:title", content: "Log in or sign up — PadhAI" },
-      { property: "og:description", content: "Log in to PadhAI or create a free account with email." },
+      { property: "og:description", content: "Log in to PadhAI or create a free account with email or Google." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
     ],
@@ -39,7 +43,6 @@ export const Route = createFileRoute("/auth")({
 function AuthPage() {
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
-  const { busy, start } = useAuthActions();
   const mode = search.mode === "signup" ? "signup" : "login";
 
   const errorMessage = search.error
@@ -48,23 +51,18 @@ function AuthPage() {
       : (search.error_description ?? "Something interrupted the sign-in. Please try again.")
     : null;
 
-  const panel = (kind: "signIn" | "signUp") => (
-    <div className="space-y-3">
-      <Button
-        type="button"
-        variant="outline"
-        size="lg"
-        className="w-full"
-        disabled={busy}
-        onClick={() => start(kind, "email@example.com", "password123")}
-      >
-        Continue with email
-      </Button>
-      <p className="pt-1 text-center text-xs text-muted-foreground">
-        With email, we send a one-time code to your inbox — no password to remember.
-      </p>
-    </div>
-  );
+  const handleSuccess = async () => {
+    // The auth state change will be detected by the root component
+    // and will redirect to dashboard automatically
+    await navigate({ to: "/dashboard", replace: true });
+  };
+
+  const handleSwitchMode = () => {
+    void navigate({
+      search: mode === "signup" ? {} : { mode: "signup" },
+      replace: true,
+    });
+  };
 
   return (
     <div className="flex min-h-screen flex-col bg-background bg-hero">
@@ -89,24 +87,11 @@ function AuthPage() {
             </Alert>
           ) : null}
 
-          <Tabs
-            value={mode}
-            onValueChange={(value) =>
-              void navigate({ search: value === "signup" ? { mode: "signup" } : {}, replace: true })
-            }
-            className="mt-6"
-          >
-            <TabsList className="grid w-full grid-cols-2">
-              <TabsTrigger value="login">Log in</TabsTrigger>
-              <TabsTrigger value="signup">Sign up</TabsTrigger>
-            </TabsList>
-            <TabsContent value="login" className="mt-5">
-              {panel("signIn")}
-            </TabsContent>
-            <TabsContent value="signup" className="mt-5">
-              {panel("signUp")}
-            </TabsContent>
-          </Tabs>
+          <GoogleAuthButton />
+
+          <AuthDivider />
+
+          <AuthOtpForm mode={mode} onSwitchMode={handleSwitchMode} onSuccess={handleSuccess} />
         </div>
       </main>
     </div>

@@ -15,18 +15,26 @@ import { useAuthActions } from "@/hooks/use-auth-actions";
 import { supabase } from "@/integrations/supabase/client";
 
 export function UserMenu() {
-  const [user, setUser] = useState<any>(null);
+  const [user, setUser] = useState<import("@supabase/supabase-js").User | null>(null);
   const signOut = useAuthActions().signOut;
 
   // Initialize session on mount
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => {
-      setUser(data?.session?.user);
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      setUser(session?.user ?? null);
     });
+
+    // Also get initial session
+    supabase.auth.getSession().then(({ data }) => {
+      setUser(data?.session?.user ?? null);
+    });
+
+    return () => subscription.unsubscribe();
   }, []);
 
-  const label = user?.name ?? user?.email ?? "Your account";
-  const initialLetter = user?.name?.charAt(0)?.toUpperCase() ?? "U";
+  const label = user?.user_metadata?.full_name ?? user?.user_metadata?.name ?? user?.email ?? "Your account";
+  const initialLetter = (user?.user_metadata?.full_name ?? user?.user_metadata?.name ?? user?.email ?? "U").charAt(0).toUpperCase();
+  const avatarUrl = user?.user_metadata?.avatar_url ?? user?.user_metadata?.picture ?? null;
 
   return (
     <DropdownMenu>
@@ -35,7 +43,7 @@ export function UserMenu() {
         className="cursor-pointer rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       >
         <Avatar className="size-9">
-          {user?.image ? <AvatarImage src={user.image} alt="" /> : null}
+          {avatarUrl ? <AvatarImage src={avatarUrl} alt="" /> : null}
           <AvatarFallback className="bg-secondary text-sm font-semibold text-secondary-foreground">
             {initialLetter}
           </AvatarFallback>
@@ -43,7 +51,7 @@ export function UserMenu() {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-60">
         <DropdownMenuLabel className="truncate font-medium">{label}</DropdownMenuLabel>
-        {user?.name && user.email ? (
+        {user?.email && !user?.user_metadata?.full_name && !user?.user_metadata?.name ? (
           <p className="truncate px-2 pb-1.5 text-xs text-muted-foreground">{user.email}</p>
         ) : null}
         <DropdownMenuSeparator />
