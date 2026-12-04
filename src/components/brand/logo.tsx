@@ -1,54 +1,55 @@
-import iconAsset from "@/assets/padhai-icon.png.asset.json";
-import darkAsset from "@/assets/padhai-logo-dark.png.asset.json";
-import lightAsset from "@/assets/padhai-logo-light.png.asset.json";
 import { cn } from "@/lib/utils";
 
 type LogoProps = {
-  /** full: wide logo. icon: compact mark. responsive: mark on phones, wide logo from sm up. */
+  /** full: text logo. icon: mark. responsive: shows icon on <md, full logo on >=md */
   variant?: "full" | "icon" | "responsive";
   className?: string;
+  size?: "nav" | "auth" | "footer";
 };
 
-/**
- * The uploaded PadhAI logo. Both theme versions are rendered and the html `dark` class picks
- * one, so it switches with the theme without a flash. The blend modes only hide each file's
- * own flat background; the artwork is untouched.
- */
-export function Logo({ variant = "full", className }: LogoProps) {
-  const showIcon = variant !== "full";
-  const showFull = variant !== "icon";
-  const fullVisibility = variant === "responsive" ? "hidden sm:block" : "block";
+export function Logo({ variant = "full", className, size = "nav" }: LogoProps) {
+  // Height based on size prop
+  const heightMap: Record<string, number> = { nav: 56, auth: 64, footer: 40 };
+  const height = heightMap[size] || 56;
+  // Tailwind height class
+  const hClass = size === "nav" ? "h-14" : size === "auth" ? "h-16" : "h-10";
+
+  // Determine what to show based on variant and screen width
+  // For SSR, default to showing full logo on desktop
+  const isClient = typeof window !== "undefined";
+  const isMdAndAbove = isClient ? window.innerWidth >= 768 : true;
+
+  const showFull = variant === "full" || (variant === "responsive" && isMdAndAbove);
+  const showIcon = variant === "icon" || (variant === "responsive" && !isMdAndAbove);
+
   return (
     <span role="img" aria-label="PadhAI" className={cn("inline-flex shrink-0 items-center", className)}>
-      {showIcon ? (
-        <img
-          src={iconAsset.url}
-          alt=""
-          width={256}
-          height={256}
-          className={cn("size-9 object-contain", variant === "responsive" && "sm:hidden")}
-        />
-      ) : null}
       {showFull ? (
         <>
           <img
-            src={lightAsset.url}
+            src="/light1.png"
             alt=""
-            width={714}
-            height={160}
-            className={cn("h-9 w-auto mix-blend-multiply dark:hidden", fullVisibility)}
+            height={height}
+            width="auto"
+            className={cn(hClass, "w-auto object-contain mix-blend-multiply dark:hidden", variant === "responsive" && "md:block")}
           />
           <img
-            src={darkAsset.url}
+            src="/dark1.png"
             alt=""
-            width={718}
-            height={160}
-            className={cn(
-              "hidden h-9 w-auto mix-blend-lighten",
-              variant === "responsive" ? "dark:sm:block" : "dark:block",
-            )}
+            height={height}
+            width="auto"
+            className={cn("hidden h-14 w-auto object-contain mix-blend-lighten dark:block", variant === "responsive" && "md:dark:block")}
           />
         </>
+      ) : null}
+      {showIcon ? (
+        <img
+          src="/icon.png"
+          alt="PadhAI"
+          height={height}
+          width="auto"
+          className={cn(hClass, "w-auto object-contain", variant === "responsive" && "md:hidden")}
+        />
       ) : null}
     </span>
   );

@@ -1,8 +1,10 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { FileText, Loader2, Sparkles, Type, Upload, X, Youtube } from "lucide-react";
-import { useRef, useState, type FormEvent } from "react";
+import { FileText, Loader2, Sparkles, Type, Upload, X, Youtube, AlertCircle } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { toast } from "sonner";
+
+import { supabase } from "@/integrations/supabase/client";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -31,7 +33,7 @@ import {
   type Language,
   type SummaryLevel,
 } from "@/lib/study-options";
-import { createStudySet, studySetKeys, type NewStudySet } from "@/lib/study-sets";
+import { createStudySet, extractSource, saveExtractedSource, studySetKeys, type NewStudySet, type ExtractedSource } from "@/lib/study-sets";
 
 export const Route = createFileRoute("/_authenticated/create")({
   head: () => ({ meta: [{ title: "New Study Set — PadhAI" }] }),
@@ -39,6 +41,7 @@ export const Route = createFileRoute("/_authenticated/create")({
 });
 
 type SourceTab = "youtube" | "file" | "text";
+type CreateStep = "form" | "extracting" | "manual-transcript";
 
 function formatSize(bytes: number) {
   return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
@@ -59,6 +62,11 @@ function CreateStudySet() {
   const [difficulty, setDifficulty] = useState<Difficulty>("medium");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [step, setStep] = useState<CreateStep>("form");
+  const [manualTranscript, setManualTranscript] = useState("");
+  const [extractedData, setExtractedData] = useState<ExtractedSource | null>(null);
+  const [pendingSource, setPendingSource] = useState<NewStudySet["source"] | null>(null);
+  const [pendingStudySetId, setPendingStudySetId] = useState<string | null>(null);
   // State updates are async; the ref blocks a second click in the same tick.
   const submittedRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -119,13 +127,86 @@ function CreateStudySet() {
         source,
       });
       await queryClient.invalidateQueries({ queryKey: studySetKeys.all });
-      await navigate({ to: "/processing/$id", params: { id } });
+
+      // If text source, it's already saved, go to processing
+      if (source.type === "text") {
+        await navigate({ to: "/processing/$id", params: { id } });
+        return;
+      }
+
+      // For YouTube and file, extract content
+      setPendingSource(source);
+      setPendingStudySetId(id);
+      setStep("extracting");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Something went wrong. Please try again.");
       submittedRef.current = false;
       setSubmitting(false);
     }
   };
+
+  const handleExtraction = async () => {
+    if (!pendingSource || !pendingStudySetId) return;
+
+    try {
+      // Get the session token
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) throw new Error("No active session");
+
+      const extracted = await extractSource(pendingStudySetId, pendingSource, user.id, session.access_token);
+      setExtractedData(extracted);
+
+      // Save the extracted content
+      await saveExtractedSource(pendingStudySetId, pendingSource, extracted);
+
+      // Navigate to processing
+      await queryClient.invalidateQueries({ queryKey: studySetKeys.all });
+      await navigate({ to: "/processing/$id", params: { id: pendingStudySetId } });
+    } catch (cause) {
+      const errorMessage = cause instanceof Error ? cause.message : "Extraction failed. Please try again.";
+      if (errorMessage.includes("NO_TRANSCRIPT") && pendingSource?.type === "youtube") {
+        setStep("manual-transcript");
+        setError(null);
+      } else {
+        setError(errorMessage);
+        setStep("form");
+        submittedRef.current = false;
+        setSubmitting(false);
+      }
+    }
+  };
+
+  const handleManualTranscriptSubmit = async () => {
+    const trimmed = manualTranscript.trim();
+    if (trimmed.length < MIN_TEXT_CHARS) {
+      return setError(`Paste at least ${MIN_TEXT_CHARS} characters of transcript text.`);
+    }
+    if (!pendingStudySetId || !pendingSource) return;
+
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) throw new Error("No active session");
+
+      // Save manual transcript as text source
+      const extracted: ExtractedSource = {
+        segments: [{ text: trimmed }],
+        metadata: { ...pendingSource, manual_transcript: true, video_id: (pendingSource as any).videoId },
+      };
+      await saveExtractedSource(pendingStudySetId, { type: "text", text: trimmed }, extracted);
+
+      await queryClient.invalidateQueries({ queryKey: studySetKeys.all });
+      await navigate({ to: "/processing/$id", params: { id: pendingStudySetId } });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Failed to save transcript. Please try again.");
+    }
+  };
+
+  // Auto-start extraction when in extracting step
+  useEffect(() => {
+    if (step === "extracting") {
+      handleExtraction();
+    }
+  }, [step, pendingSource, pendingStudySetId, user.id]);
 
   return (
     <div className="mx-auto max-w-2xl">
@@ -309,17 +390,74 @@ function CreateStudySet() {
           </p>
         ) : null}
 
-        <Button type="submit" size="lg" className="h-12 w-full text-base" disabled={submitting}>
-          {submitting ? (
-            <>
-              <Loader2 aria-hidden="true" className="animate-spin" /> Generating…
-            </>
-          ) : (
-            <>
-              <Sparkles aria-hidden="true" /> Generate Study Material
-            </>
-          )}
-        </Button>
+        {step === "extracting" ? (
+          <div className="space-y-4">
+            <div className="rounded-2xl border border-border bg-card p-6 text-center">
+              <Loader2 aria-hidden="true" className="mx-auto size-10 animate-spin text-brand motion-reduce:animate-none" />
+              <h2 className="mt-4 text-lg font-semibold text-foreground">Extracting content…</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {pendingSource?.type === "youtube"
+                  ? "Fetching transcript and video details…"
+                  : "Reading and processing your file…"}
+              </p>
+            </div>
+            <Button type="button" variant="outline" onClick={() => { setStep("form"); submittedRef.current = false; setSubmitting(false); }}>
+              Cancel
+            </Button>
+          </div>
+        ) : step === "manual-transcript" ? (
+          <div className="space-y-4">
+            <div className="rounded-2xl border border-amber-200/30 dark:border-amber-800/30 bg-amber-50/50 dark:bg-amber-900/20 p-4">
+              <div className="flex gap-3">
+                <AlertCircle aria-hidden="true" className="size-5 shrink-0 text-amber-600 dark:text-amber-400" />
+                <div>
+                  <h3 className="font-medium text-amber-900 dark:text-amber-100">No transcript available</h3>
+                  <p className="mt-1 text-sm text-amber-700 dark:text-amber-300">
+                    This YouTube video doesn't have captions. You can paste the transcript manually below.
+                  </p>
+                </div>
+              </div>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="manual-transcript">Video transcript</Label>
+              <Textarea
+                id="manual-transcript"
+                rows={12}
+                placeholder="Paste the transcript here…"
+                value={manualTranscript}
+                onChange={(event) => setManualTranscript(event.target.value)}
+              />
+              <div className="flex gap-3 justify-end">
+                <Button type="button" variant="outline" onClick={() => { setStep("form"); submittedRef.current = false; setSubmitting(false); }}>
+                  Go back
+                </Button>
+                <Button type="button" onClick={handleManualTranscriptSubmit} disabled={submitting}>
+                  {submitting ? (
+                    <>
+                      <Loader2 aria-hidden="true" className="animate-spin" /> Save & Continue
+                    </>
+                  ) : (
+                    <> Save & Continue </>
+                  )}
+                </Button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <>
+            <Button type="submit" size="lg" className="h-12 w-full text-base" disabled={submitting}>
+              {submitting ? (
+                <>
+                  <Loader2 aria-hidden="true" className="animate-spin" /> Generating…
+                </>
+              ) : (
+                <>
+                  <Sparkles aria-hidden="true" /> Generate Study Material
+                </>
+              )}
+            </Button>
+          </>
+        )}
       </form>
     </div>
   );

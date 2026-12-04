@@ -10,15 +10,23 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useEffect, useState } from "react";
 import { useAuthActions } from "@/hooks/use-auth-actions";
-import { lovable } from "@/integrations/lovable-client";
+import { supabase } from "@/integrations/supabase/client";
 
 export function UserMenu() {
-  const { data: session } = lovable.auth.useSession();
-  const { signOut, openAccount } = useAuthActions();
-  const user = session?.user;
+  const [user, setUser] = useState<any>(null);
+  const signOut = useAuthActions().signOut;
+
+  // Initialize session on mount
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => {
+      setUser(data?.session?.user);
+    });
+  }, []);
+
   const label = user?.name ?? user?.email ?? "Your account";
-  const initial = label.trim().charAt(0).toUpperCase() || "U";
+  const initialLetter = user?.name?.charAt(0)?.toUpperCase() ?? "U";
 
   return (
     <DropdownMenu>
@@ -29,7 +37,7 @@ export function UserMenu() {
         <Avatar className="size-9">
           {user?.image ? <AvatarImage src={user.image} alt="" /> : null}
           <AvatarFallback className="bg-secondary text-sm font-semibold text-secondary-foreground">
-            {initial}
+            {initialLetter}
           </AvatarFallback>
         </Avatar>
       </DropdownMenuTrigger>
@@ -44,7 +52,7 @@ export function UserMenu() {
             <Settings aria-hidden="true" /> Settings
           </Link>
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={openAccount}>
+        <DropdownMenuItem onSelect={signOut}>
           <UserCog aria-hidden="true" /> Manage account
         </DropdownMenuItem>
         <DropdownMenuSeparator />

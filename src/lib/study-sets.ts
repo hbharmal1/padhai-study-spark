@@ -161,6 +161,105 @@ export async function createStudySet(input: NewStudySet): Promise<string> {
   return studySetId;
 }
 
+export interface ExtractedSource {
+  segments: Array<{ text: string; start_seconds?: number; page?: number; slide?: number; section?: string }>;
+  metadata?: Record<string, unknown>;
+}
+
+/** Calls the extract-source Edge Function to extract content from a source. */
+export async function extractSource(
+  studySetId: string,
+  source: NewStudySet["source"],
+  userId: string,
+  accessToken: string,
+): Promise<ExtractedSource> {
+  let body: Record<string, unknown> = {
+    study_set_id: studySetId,
+    source_type: source.type,
+  };
+
+  if (source.type === "youtube") {
+    body.url = source.url;
+  } else if (source.type === "text") {
+    body.text = source.text;
+  } else if (source.type === "file" && source.files.length > 0) {
+    const file = source.files[0];
+    body.file_data = await fileToBase64(file);
+    body.file_name = file.name;
+    body.file_type = file.type;
+  }
+
+  const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/extract-source`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify(body),
+  });
+
+  const result = await response.json();
+  if (!response.ok || !result.success) {
+    const error = result.error || "Extraction failed";
+    const errorCode = result.error_code;
+    throw new Error(`${error}${errorCode ? ` (${errorCode})` : ""}`);
+  }
+  return { segments: result.segments, metadata: result.metadata };
+}
+
+async function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve((reader.result as string).split(",")[1]);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+/** Saves extracted segments to the sources table. */
+export async function saveExtractedSource(
+  studySetId: string,
+  source: NewStudySet["source"],
+  extracted: ExtractedSource,
+): Promise<void> {
+  if (source.type === "youtube") {
+    const { error } = await supabase.from("sources").insert({
+      study_set_id: studySetId,
+      source_type: "youtube",
+      url: source.url,
+      metadata: extracted.metadata,
+      segments: extracted.segments,
+    });
+    if (error) throw new Error("Could not save YouTube source.");
+  } else if (source.type === "text") {
+    const { error } = await supabase.from("sources").insert({
+      study_set_id: studySetId,
+      source_type: "text",
+      metadata: extracted.metadata,
+      segments: extracted.segments,
+    });
+    if (error) throw new Error("Could not save text source.");
+  } else {
+    for (const file of source.files) {
+      const contentType = mimeForFile(file.name);
+      if (!contentType) throw new Error(`${file.name} is not a supported file type.`);
+      const path = `${source.files[0] ? "user" : "unknown"}/${studySetId}/${crypto.randomUUID()}-${safeFileName(file.name)}`;
+      const { error: uploadError } = await supabase.storage
+        .from(BUCKET)
+        .upload(path, file, { contentType, upsert: false });
+      if (uploadError) throw new Error(`Could not upload ${file.name}.`);
+      const { error } = await supabase.from("sources").insert({
+        study_set_id: studySetId,
+        source_type: "file",
+        filename: file.name,
+        metadata: { ...extracted.metadata, path, size: file.size, content_type: contentType },
+        segments: extracted.segments,
+      });
+      if (error) throw new Error(`Could not save ${file.name}.`);
+    }
+  }
+}
+
 export const profileQuery = (userId: string) =>
   queryOptions({
     queryKey: ["profile", userId] as const,

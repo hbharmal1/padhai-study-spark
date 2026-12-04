@@ -66,26 +66,18 @@ function createSupabaseClient() {
     throw new Error(message);
   }
 
+  // Always use auth storage options; do NOT add accessToken as it breaks
+  // supabase.auth.getSession(). Use the auth storage/persist/autoRefresh
+  // options instead, which is the standard Supabase JavaScript client setup.
   return createClient<Database>(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
     global: {
       fetch: createSupabaseFetch(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY),
     },
-    ...(lovableAuthPresent && loadAuthFactory
-      ? {
-          accessToken: async () => {
-            const factory = (await loadAuthFactory()) as {
-              getCloudAccessToken(): Promise<string | null>;
-            };
-            return factory.getCloudAccessToken();
-          },
-        }
-      : {
-          auth: {
-            storage: brokeredPreviewStorage(),
-            persistSession: true,
-            autoRefreshToken: true,
-          },
-        }),
+    auth: {
+      storage: brokeredPreviewStorage(),
+      persistSession: true,
+      autoRefreshToken: true,
+    },
   });
 }
 

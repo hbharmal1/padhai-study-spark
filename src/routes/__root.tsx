@@ -8,13 +8,12 @@ import {
   Scripts,
   type ErrorComponentProps,
 } from "@tanstack/react-router";
-import { AuthSessionProvider } from "@lovable.dev/lovable-auth-js";
 import { createServerFn } from "@tanstack/react-start";
 import { ThemeProvider } from "next-themes";
 import { useEffect, type ReactNode } from "react";
 
 import { Toaster } from "@/components/ui/sonner";
-import { lovable } from "@/integrations/lovable-client";
+import { supabase } from "@/integrations/supabase/client";
 import { ThemeSync } from "@/components/theme-sync";
 import { DEFAULT_THEME, THEME_STORAGE_KEY } from "@/lib/theme";
 
@@ -169,11 +168,9 @@ function RootComponent() {
     >
       <QueryClientProvider client={queryClient}>
         {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-        <AuthSessionProvider client={lovable.auth} session={session}>
-          <ThemeSync />
-          <Outlet />
-          <Toaster richColors position="top-center" />
-        </AuthSessionProvider>
+        <ThemeSync session={session} />
+        <Outlet />
+        <Toaster richColors position="top-center" />
       </QueryClientProvider>
     </ThemeProvider>
   );

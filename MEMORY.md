@@ -1,0 +1,7 @@
+- .env-notracked: .env added to .gitignore and removed from git tracking; confirmed with `git ls-files .env` returning empty
+- auth-supabase: Replaced Lovable auth with Supabase email/password throughout: use-auth-actions, auth page, theme-sync, user-menu, api routes, lovable client/server integrations
+- config-updated: supabase/config.toml project_id changed to hdzuixhqwkeguaoluomq; old project ID nzcjdteagwakavouwavy replaced with env vars everywhere
+- logo-fix: src/components/brand/logo.tsx updated to use /light1.png /dark1.png /icon.png with increased heights (56px nav, 64px auth, 40px footer); responsive desktop/mobile toggle
+- navbar-sizes: site-header.tsx updated to h-20 navbar, text-base font-medium links, h-10 px-5 buttons, h-10 w-10 theme toggle, hamburger menu for mobile
+- root-ssr-error: src/routes/__root.tsx AuthSessionProvider removed; useEffect hydrates Supabase session on client; fixed "This page didn't load" SSR error
+- build: npm run build passes

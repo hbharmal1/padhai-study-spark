@@ -1,15 +1,25 @@
 import { useQuery } from "@tanstack/react-query";
 import { useTheme as useNextTheme } from "next-themes";
-import { useEffect, useRef } from "react";
-
-import { lovable } from "@/integrations/lovable-client";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { profileQuery, saveThemePreference } from "@/lib/study-sets";
 import { isTheme, themeFromAccount } from "@/lib/theme";
 
+interface ThemeSyncProps {
+  session?: import("@supabase/supabase-js").RealtimeChannel;
+}
+
 /** Once per signed-in user: apply the theme saved on the account, or save this device's choice. */
-export function ThemeSync() {
-  const { data: session } = lovable.auth.useSession();
-  const userId = session?.user.id;
+export function ThemeSync({ session }: ThemeSyncProps = {}) {
+  // Use session from prop (passed from RootComponent via route context) or fall back to client-side only
+  const [userId, setUserId] = useState<string | undefined>(undefined);
+
+  // Initialize from prop on mount if available
+  useEffect(() => {
+    if (session?.user?.id) {
+      setUserId(session.user.id);
+    }
+  }, [session]);
+
   const { theme, setTheme } = useNextTheme();
   const { data: profile, isSuccess } = useQuery({
     ...profileQuery(userId ?? ""),
