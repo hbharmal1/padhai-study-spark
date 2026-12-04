@@ -28,3 +28,12 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Project rules
+
+- Sign-in is Lovable Auth (`lovable.auth`); never call `supabase.auth`. Why: Cloud only stores data here, and RLS reads the Lovable Auth user id.
+- Signed-in pages live under `src/routes/_authenticated/`; its `route.tsx` is the only gate and reads `context.session` from the root `beforeLoad`. Why: one guard, no flashes.
+- User data is read and written with the browser Cloud client inside `useQuery`/`useMutation` (helpers in `src/lib/study-sets.ts`), not in route loaders. Why: the client mints the user's token in the browser only; SSR loaders have none.
+- Study set choices (languages, levels, file types, limits) and input rules live in `src/lib/study-options.ts`, tested in `src/test/study-options.test.ts`. Why: one source for forms, labels and validation.
+- Colors and fonts are tokens in `src/styles.css` (`amber` is the brand accent; shadcn `accent` stays the subtle hover surface). Why: amber hovers would break contrast.
+- Theme is the `dark` class on `<html>`, set before paint by `THEME_INIT_SCRIPT` and changed only through `useTheme`. Why: avoids a flash and hydration mismatch.
