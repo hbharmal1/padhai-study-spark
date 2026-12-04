@@ -190,7 +190,7 @@ function CreateStudySet() {
                   }}
                   className="flex cursor-pointer flex-col items-center rounded-xl border-2 border-dashed border-border bg-background px-4 py-8 text-center transition-colors hover:border-primary focus-within:border-primary"
                 >
-                  <Upload aria-hidden="true" className="size-7 text-primary" />
+                  <Upload aria-hidden="true" className="size-7 text-brand" />
                   <span className="mt-2 font-medium text-foreground">Choose files or drop them here</span>
                   <span className="mt-1 text-sm text-muted-foreground">
                     PDF, PPTX, DOCX or TXT · up to 20 MB each · {MAX_FILES} files max

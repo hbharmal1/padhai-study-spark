@@ -10,11 +10,13 @@ import {
 } from "@tanstack/react-router";
 import { AuthSessionProvider } from "@lovable.dev/lovable-auth-js";
 import { createServerFn } from "@tanstack/react-start";
+import { ThemeProvider } from "next-themes";
 import { useEffect, type ReactNode } from "react";
 
 import { Toaster } from "@/components/ui/sonner";
 import { lovable } from "@/integrations/lovable-client";
-import { THEME_INIT_SCRIPT } from "@/hooks/use-theme";
+import { ThemeSync } from "@/components/theme-sync";
+import { DEFAULT_THEME, THEME_STORAGE_KEY } from "@/lib/theme";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
@@ -117,6 +119,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         href: appCss,
       },
       { rel: "icon", href: "/favicon.ico", type: "image/x-icon" },
+      { rel: "icon", href: "/favicon.png", type: "image/png", sizes: "180x180" },
+      { rel: "apple-touch-icon", href: "/favicon.png" },
       { rel: "preconnect", href: "https://fonts.googleapis.com" },
       { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
       {
@@ -143,7 +147,6 @@ function RootShell({ children }: { children: ReactNode }) {
     <html lang="en" suppressHydrationWarning>
       <head>
         <HeadContent />
-        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
       <body>
         {children}
@@ -157,12 +160,21 @@ function RootComponent() {
   const { queryClient, session } = Route.useRouteContext();
 
   return (
-    <QueryClientProvider client={queryClient}>
-      {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-      <AuthSessionProvider client={lovable.auth} session={session}>
-        <Outlet />
-        <Toaster richColors position="top-center" />
-      </AuthSessionProvider>
-    </QueryClientProvider>
+    // Renders its own script first, so the saved theme is applied before the page paints.
+    <ThemeProvider
+      attribute="class"
+      defaultTheme={DEFAULT_THEME}
+      enableSystem
+      storageKey={THEME_STORAGE_KEY}
+    >
+      <QueryClientProvider client={queryClient}>
+        {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
+        <AuthSessionProvider client={lovable.auth} session={session}>
+          <ThemeSync />
+          <Outlet />
+          <Toaster richColors position="top-center" />
+        </AuthSessionProvider>
+      </QueryClientProvider>
+    </ThemeProvider>
   );
 }

@@ -1,5 +1,6 @@
 // Study set reads and writes from the browser. Row-level security limits every call to the
 // signed-in user's own rows, so these only run in components (never in SSR loaders).
+import type { Theme } from "@/lib/theme";
 import { queryOptions } from "@tanstack/react-query";
 
 import { supabase } from "@/integrations/supabase/client";
@@ -166,7 +167,7 @@ export const profileQuery = (userId: string) =>
     queryFn: async () => {
       const { data, error } = await supabase
         .from("profiles")
-        .select("display_name, preferred_language")
+        .select("display_name, preferred_language, theme")
         .eq("user_id", userId)
         .maybeSingle();
       if (error) throw new Error("Could not load your profile.");
@@ -188,4 +189,12 @@ export async function saveProfile(
     { onConflict: "user_id" },
   );
   if (error) throw new Error("Could not save your settings.");
+}
+
+/** Saves the theme choice on the account so it follows the person across devices. */
+export async function saveThemePreference(userId: string, theme: Theme) {
+  const { error } = await supabase
+    .from("profiles")
+    .upsert({ user_id: userId, theme }, { onConflict: "user_id" });
+  if (error) throw new Error("Could not save your theme.");
 }

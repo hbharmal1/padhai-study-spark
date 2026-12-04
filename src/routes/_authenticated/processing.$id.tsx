@@ -100,7 +100,7 @@ function Processing() {
               {index < step ? (
                 <Check aria-hidden="true" className="size-3.5" />
               ) : index === step ? (
-                <Loader2 aria-hidden="true" className="size-3.5 animate-spin text-primary motion-reduce:animate-none" />
+                <Loader2 aria-hidden="true" className="size-3.5 animate-spin text-brand motion-reduce:animate-none" />
               ) : null}
             </span>
             {label}

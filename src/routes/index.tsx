@@ -76,7 +76,7 @@ function HeroPreview() {
       </div>
       <div className="mt-4 grid gap-3 sm:grid-cols-3">
         <div className="rounded-xl border border-border bg-background p-4 sm:col-span-2">
-          <p className="text-xs font-semibold uppercase tracking-wide text-primary">Notes</p>
+          <p className="text-xs font-semibold uppercase tracking-wide text-brand">Notes</p>
           <div className="mt-3 space-y-2">
             <div className="h-2.5 w-11/12 rounded-full bg-muted" />
             <div className="h-2.5 w-4/5 rounded-full bg-muted" />
@@ -105,7 +105,7 @@ function Index() {
               Content daalo, gyaan nikalo
             </p>
             <h1 className="mx-auto mt-6 max-w-4xl text-4xl font-extrabold tracking-tight text-foreground sm:text-6xl">
-              Stop Making Notes. <span className="text-primary">Start Understanding.</span>
+              Stop Making Notes. <span className="text-brand">Start Understanding.</span>
             </h1>
             <p className="mx-auto mt-5 max-w-2xl text-lg text-muted-foreground">
               PadhAI turns lectures, documents and text into notes, flashcards and quizzes — in
@@ -181,7 +181,7 @@ function Index() {
                   key={language.value}
                   className="rounded-2xl border border-border bg-card p-6 text-center"
                 >
-                  <p lang={language.value === "english" ? "en" : language.value === "hindi" ? "hi" : "mr"} className="text-2xl font-bold text-primary">
+                  <p lang={language.value === "english" ? "en" : language.value === "hindi" ? "hi" : "mr"} className="text-2xl font-bold text-brand">
                     {language.native}
                   </p>
                   <p className="mt-1 text-sm text-muted-foreground">{language.label}</p>

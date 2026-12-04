@@ -16,20 +16,15 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useAuthActions } from "@/hooks/use-auth-actions";
-import { useTheme, type Theme } from "@/hooks/use-theme";
+import { useTheme } from "@/hooks/use-theme";
 import { LANGUAGES, type Language } from "@/lib/study-options";
 import { profileQuery, saveProfile } from "@/lib/study-sets";
+import { THEME_OPTIONS, isTheme } from "@/lib/theme";
 
 export const Route = createFileRoute("/_authenticated/settings")({
   head: () => ({ meta: [{ title: "Settings — PadhAI" }] }),
   component: Settings,
 });
-
-const THEMES: ReadonlyArray<{ value: Theme; label: string }> = [
-  { value: "light", label: "Light" },
-  { value: "dark", label: "Dark" },
-  { value: "system", label: "Match my device" },
-];
 
 function isLanguage(value: string | undefined): value is Language {
   return LANGUAGES.some((l) => l.value === value);
@@ -107,17 +102,21 @@ function Settings() {
 
       <section aria-labelledby="appearance-heading" className="rounded-2xl border border-border bg-card p-5 sm:p-6">
         <h2 id="appearance-heading" className="text-lg font-semibold text-foreground">Appearance</h2>
+        <p className="mt-1 text-sm text-muted-foreground">Saved to your account, so it follows you on every device.</p>
         <RadioGroup
           aria-labelledby="appearance-heading"
           value={theme}
-          onValueChange={(value) => setTheme(value as Theme)}
+          onValueChange={(value) => {
+            if (isTheme(value)) setTheme(value);
+          }}
           className="mt-4 gap-3"
         >
-          {THEMES.map((option) => (
+          {THEME_OPTIONS.map((option) => (
             <div key={option.value} className="flex items-center gap-3">
               <RadioGroupItem id={`theme-${option.value}`} value={option.value} />
               <Label htmlFor={`theme-${option.value}`} className="font-normal">
                 {option.label}
+                {option.value === "system" ? " (follow device setting)" : ""}
               </Label>
             </div>
           ))}

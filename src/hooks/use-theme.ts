@@ -1,40 +1,32 @@
+import { useTheme as useNextTheme } from "next-themes";
 import { useCallback, useEffect, useState } from "react";
 
-export type Theme = "light" | "dark" | "system";
-const STORAGE_KEY = "padhai-theme";
+import { lovable } from "@/integrations/lovable-client";
+import { saveThemePreference } from "@/lib/study-sets";
+import { DEFAULT_THEME, isTheme, type Theme } from "@/lib/theme";
 
-// Runs before paint so the saved theme never flashes.
-export const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem("${STORAGE_KEY}")||"system";var d=t==="dark"||(t==="system"&&window.matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.classList.toggle("dark",d);}catch(e){}})();`;
+export type { Theme };
 
-function applyTheme(theme: Theme) {
-  const dark =
-    theme === "dark" ||
-    (theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-  document.documentElement.classList.toggle("dark", dark);
-}
-
+/** App-wide theme: next-themes for the device, plus profiles.theme for signed-in users. */
 export function useTheme() {
-  // "system" on the server and first render; the stored value is read after hydration.
-  const [theme, setThemeState] = useState<Theme>("system");
-  const [isDark, setIsDark] = useState(false);
+  const { theme: stored, setTheme: setDeviceTheme } = useNextTheme();
+  const { data: session } = lovable.auth.useSession();
+  const userId = session?.user.id;
+  // The stored choice is only known in the browser; render the default until mounted.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
 
-  useEffect(() => {
-    const stored = window.localStorage.getItem(STORAGE_KEY);
-    const initial: Theme = stored === "light" || stored === "dark" ? stored : "system";
-    setThemeState(initial);
-    setIsDark(document.documentElement.classList.contains("dark"));
-    const observer = new MutationObserver(() =>
-      setIsDark(document.documentElement.classList.contains("dark")),
-    );
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-    return () => observer.disconnect();
-  }, []);
+  const setTheme = useCallback(
+    (next: Theme) => {
+      const root = document.documentElement;
+      root.classList.add("theme-transition");
+      window.setTimeout(() => root.classList.remove("theme-transition"), 250);
+      setDeviceTheme(next);
+      if (userId) void saveThemePreference(userId, next).catch(() => undefined);
+    },
+    [setDeviceTheme, userId],
+  );
 
-  const setTheme = useCallback((next: Theme) => {
-    window.localStorage.setItem(STORAGE_KEY, next);
-    setThemeState(next);
-    applyTheme(next);
-  }, []);
-
-  return { theme, isDark, setTheme };
+  const theme: Theme = mounted && isTheme(stored) ? stored : DEFAULT_THEME;
+  return { theme, setTheme };
 }

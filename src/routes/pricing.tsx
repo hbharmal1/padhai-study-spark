@@ -58,7 +58,7 @@ function PricingPage() {
               <ul className="mt-6 flex-1 space-y-3 text-sm text-foreground">
                 {FREE.map((item) => (
                   <li key={item} className="flex gap-3">
-                    <Check aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-primary" />
+                    <Check aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-brand" />
                     {item}
                   </li>
                 ))}
@@ -80,7 +80,7 @@ function PricingPage() {
               <ul className="mt-6 flex-1 space-y-3 text-sm text-foreground">
                 {PRO.map((item) => (
                   <li key={item} className="flex gap-3">
-                    <Check aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-primary" />
+                    <Check aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-brand" />
                     {item}
                   </li>
                 ))}

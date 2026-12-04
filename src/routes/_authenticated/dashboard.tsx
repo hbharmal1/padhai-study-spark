@@ -69,7 +69,7 @@ function StudySetCard({
       ? SOURCE_ICONS[sourceType as keyof typeof SOURCE_ICONS]
       : BookOpen;
   const title = (
-    <h2 className="truncate text-base font-semibold text-foreground group-hover:text-primary">
+    <h2 className="truncate text-base font-semibold text-foreground group-hover:text-brand">
       {set.title}
     </h2>
   );

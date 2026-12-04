@@ -1,7 +1,7 @@
 import { createFileRoute, Link, redirect } from "@tanstack/react-router";
 import { AlertCircle, Mail } from "lucide-react";
 
-import { Wordmark } from "@/components/brand/wordmark";
+import { Logo } from "@/components/brand/logo";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -90,7 +90,7 @@ function AuthPage() {
     <div className="flex min-h-screen flex-col bg-background bg-hero">
       <header className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between px-4 sm:px-6">
         <Link to="/" className="rounded-md">
-          <Wordmark />
+          <Logo />
         </Link>
         <ThemeToggle />
       </header>

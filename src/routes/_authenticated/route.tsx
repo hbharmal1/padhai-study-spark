@@ -1,7 +1,7 @@
 import { createFileRoute, Link, Outlet, redirect } from "@tanstack/react-router";
 import { LayoutDashboard, Plus } from "lucide-react";
 
-import { Wordmark } from "@/components/brand/wordmark";
+import { Logo } from "@/components/brand/logo";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { UserMenu } from "@/components/user-menu";
@@ -28,7 +28,7 @@ function AppLayout() {
         <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-4">
             <Link to="/dashboard" className="shrink-0 rounded-md">
-              <Wordmark />
+              <Logo variant="responsive" />
             </Link>
             <nav aria-label="App" className="hidden items-center gap-1 sm:flex">
               <Button asChild variant="ghost" size="sm">
