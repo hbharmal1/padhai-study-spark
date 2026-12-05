@@ -159,15 +159,22 @@ function CreateStudySet() {
       // Save the extracted content
       await saveExtractedSource(pendingStudySetId, pendingSource, extracted);
 
+      // Mark study set as ready
+      await supabase.from("study_sets").update({ status: "ready", error_message: null }).eq("id", pendingStudySetId);
+
       // Navigate to processing
       await queryClient.invalidateQueries({ queryKey: studySetKeys.all });
       await navigate({ to: "/processing/$id", params: { id: pendingStudySetId } });
     } catch (cause) {
       const errorMessage = cause instanceof Error ? cause.message : "Extraction failed. Please try again.";
-      if (errorMessage.includes("NO_TRANSCRIPT") && pendingSource?.type === "youtube") {
+      if ((errorMessage.includes("NO_CAPTIONS") || errorMessage.includes("FETCH_BLOCKED") || errorMessage.includes("NO_TRANSCRIPT")) && pendingSource?.type === "youtube") {
         setStep("manual-transcript");
         setError(null);
+        setSubmitting(false);
+        submittedRef.current = false;
       } else {
+        // Mark study set as failed
+        await supabase.from("study_sets").update({ status: "failed", error_message: errorMessage }).eq("id", pendingStudySetId);
         setError(errorMessage);
         setStep("form");
         submittedRef.current = false;
@@ -183,21 +190,23 @@ function CreateStudySet() {
     }
     if (!pendingStudySetId || !pendingSource) return;
 
+    setSubmitting(true);
     try {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session?.access_token) throw new Error("No active session");
 
-      // Save manual transcript as text source
-      const extracted: ExtractedSource = {
-        segments: [{ text: trimmed }],
-        metadata: { ...pendingSource, manual_transcript: true, video_id: (pendingSource as any).videoId },
-      };
+      // Send as text source with the original YouTube URL so the edge function parses timestamps
+      const sourceWithUrl = { type: "text", text: trimmed, url: (pendingSource as any).url };
+      const extracted = await extractSource(pendingStudySetId, sourceWithUrl, user.id, session.access_token);
+
+      // The extractSource call will detect the YouTube URL and parse timestamps
       await saveExtractedSource(pendingStudySetId, { type: "text", text: trimmed }, extracted);
 
       await queryClient.invalidateQueries({ queryKey: studySetKeys.all });
       await navigate({ to: "/processing/$id", params: { id: pendingStudySetId } });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Failed to save transcript. Please try again.");
+      setSubmitting(false);
     }
   };
 
@@ -385,9 +394,14 @@ function CreateStudySet() {
         </fieldset>
 
         {error ? (
-          <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm font-medium text-destructive">
-            {error}
-          </p>
+          <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-4">
+            <p className="text-sm font-medium text-destructive">{error}</p>
+            {step === "form" && (
+              <Button type="button" variant="outline" size="sm" className="mt-2" onClick={() => { setStep("extracting"); setSubmitting(true); }}>
+                Retry extraction
+              </Button>
+            )}
+          </div>
         ) : null}
 
         {step === "extracting" ? (
@@ -411,9 +425,9 @@ function CreateStudySet() {
               <div className="flex gap-3">
                 <AlertCircle aria-hidden="true" className="size-5 shrink-0 text-amber-600 dark:text-amber-400" />
                 <div>
-                  <h3 className="font-medium text-amber-900 dark:text-amber-100">No transcript available</h3>
+                  <h3 className="font-medium text-amber-900 dark:text-amber-100">Transcript needed</h3>
                   <p className="mt-1 text-sm text-amber-700 dark:text-amber-300">
-                    This YouTube video doesn't have captions. You can paste the transcript manually below.
+                    We couldn't fetch captions automatically. Paste the transcript below.
                   </p>
                 </div>
               </div>
@@ -431,7 +445,7 @@ function CreateStudySet() {
                 <Button type="button" variant="outline" onClick={() => { setStep("form"); submittedRef.current = false; setSubmitting(false); }}>
                   Go back
                 </Button>
-                <Button type="button" onClick={handleManualTranscriptSubmit} disabled={submitting}>
+                <Button type="button" onClick={handleManualTranscriptSubmit} disabled={submitting || !manualTranscript.trim()}>
                   {submitting ? (
                     <>
                       <Loader2 aria-hidden="true" className="animate-spin" /> Save & Continue

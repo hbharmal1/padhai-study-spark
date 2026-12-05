@@ -27,6 +27,8 @@ interface ExtractResponse {
   error_code?: string;
 }
 
+const GEMINI_MODEL = "gemini-4-hydrogen";
+
 function parseYouTubeUrl(url: string): string | null {
   try {
     const u = new URL(url);
@@ -43,22 +45,14 @@ function parseYouTubeUrl(url: string): string | null {
   return null;
 }
 
-async function fetchYouTubeTranscript(videoId: string): Promise<Array<{ text: string; start_seconds: number }>> {
-  // Use youtube-transcript package approach
-  const transcriptUrl = `https://www.youtube.com/api/timedtext?v=${videoId}&lang=en&fmt=json3`;
-  const response = await fetch(transcriptUrl);
-  if (!response.ok) {
-    // Try alternative languages
-    for (const lang of ["en", "en-US", "en-GB", "hi", "mr", "es", "fr", "de"]) {
-      const altUrl = `https://www.youtube.com/api/timedtext?v=${videoId}&lang=${lang}&fmt=json3`;
-      const altResponse = await fetch(altUrl);
-      if (altResponse.ok) {
-        return parseTranscriptXml(await altResponse.text());
-      }
-    }
-    throw new Error("NO_TRANSCRIPT");
-  }
-  return parseTranscriptXml(await response.text());
+function isBotCheckPage(html: string): boolean {
+  const lower = html.toLowerCase();
+  return lower.includes("sign in to confirm you") ||
+         lower.includes("not a bot") ||
+         lower.includes("consent") ||
+         lower.includes("before you continue") ||
+         lower.includes("captcha") ||
+         lower.includes("unusual traffic");
 }
 
 function parseTranscriptXml(xml: string): Array<{ text: string; start_seconds: number }> {
@@ -67,7 +61,12 @@ function parseTranscriptXml(xml: string): Array<{ text: string; start_seconds: n
   let match;
   while ((match = textRegex.exec(xml)) !== null) {
     const start = parseFloat(match[1]);
-    const text = match[3].replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+    const text = match[3]
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'");
     if (text.trim()) {
       segments.push({ text: text.trim(), start_seconds: start });
     }
@@ -96,6 +95,190 @@ function groupTranscriptSegments(
     grouped.push({ text: currentText.trim(), start_seconds: currentStart });
   }
   return grouped;
+}
+
+function sanitizeDebug(debug: Record<string, unknown>): Record<string, unknown> {
+  return {
+    attempt_method: debug.attempt_method ?? null,
+    http_status: debug.http_status ?? null,
+    playability_status: debug.playability_status ?? null,
+    caption_tracks_count: debug.caption_tracks_count ?? null,
+    gemini_http_status: debug.gemini_http_status ?? null,
+    gemini_error: debug.gemini_error ?? null,
+  };
+}
+
+function shortGeminiError(message: unknown): string | null {
+  if (typeof message !== "string") return null;
+  return message
+    .replace(/https?:\/\/\S+/gi, "[URL]")
+    .replace(/(key|token|authorization)\s*[:=]\s*[^\s,;]+/gi, "$1=[redacted]")
+    .slice(0, 180);
+}
+
+async function geminiFallback(
+  videoId: string,
+  debug: Record<string, unknown>,
+): Promise<Array<{ text: string; start_seconds?: number }>> {
+  const geminiKey = Deno.env.get("GEMINI_API_KEY");
+  if (!geminiKey) return [];
+
+  debug.attempt_method = "gemini";
+  const response = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": geminiKey,
+    },
+    body: JSON.stringify({
+      model: GEMINI_MODEL,
+      input: [
+        {
+          type: "text",
+          text: `Extract a verbatim transcript from this public YouTube video. Return only JSON with a segments array; each item has text and start_seconds only when the timestamp is known. Use an empty segments array if you cannot access a transcript. Do not invent timestamps.`,
+        },
+        { type: "video", uri: `https://www.youtube.com/watch?v=${videoId}` },
+      ],
+    }),
+  });
+
+  debug.gemini_http_status = response.status;
+  const data = await response.json();
+  if (!response.ok) {
+    debug.gemini_error = shortGeminiError(data?.error?.message);
+    return [];
+  }
+
+  const outputText = typeof data?.output_text === "string"
+    ? data.output_text
+    : data?.output?.flatMap((item: any) => item?.content ?? [])
+      .find((item: any) => typeof item?.text === "string")?.text;
+  if (typeof outputText !== "string") return [];
+
+  try {
+    const jsonText = outputText.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+    const parsed = JSON.parse(jsonText);
+    return Array.isArray(parsed?.segments)
+      ? parsed.segments
+        .filter((segment: any) => typeof segment.text === "string" && segment.text.trim())
+        .map((segment: any) => ({
+          text: segment.text.trim(),
+          ...(typeof segment.start_seconds === "number" ? { start_seconds: segment.start_seconds } : {}),
+        }))
+      : [];
+  } catch {
+    debug.gemini_error = "Gemini returned an invalid transcript response";
+    return [];
+  }
+}
+
+async function fetchYouTubeTranscript(
+  videoId: string,
+  debug: Record<string, unknown>,
+): Promise<{ segments: Array<{ text: string; start_seconds?: number }>; source: "captions" | "gemini" }> {
+  let hadBlockedFetch = false;
+  let playabilityStatus: string | undefined;
+  let captionTracksCount: number | undefined;
+
+  // Try 1: Direct timedtext endpoint (legacy)
+  const timedtextLangs = ["en", "en-US", "en-GB", "hi", "mr", "es", "fr", "de", "ja", "ko", "pt", "ru", "zh"];
+  for (const lang of timedtextLangs) {
+    const url = `https://www.youtube.com/api/timedtext?v=${videoId}&lang=${lang}&fmt=json3`;
+    debug.attempt_method = "timedtext";
+    try {
+      const response = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0 (compatible; PadhAI/1.0)" } });
+      debug.http_status = response.status;
+      const text = await response.text();
+      const isBlockedPage = isBotCheckPage(text);
+      if (isBlockedPage) hadBlockedFetch = true;
+
+      if (!response.ok) continue;
+      if (isBlockedPage) continue;
+
+      const segments = parseTranscriptXml(text);
+      if (segments.length > 0) {
+        return { segments, source: "captions" };
+      }
+    } catch (e) {
+      debug.http_status = null;
+      hadBlockedFetch ||= e instanceof Error && /bot|captcha|sign in/i.test(e.message);
+    }
+  }
+
+  // Try 2: Innertube player endpoint (modern)
+  const innertubeUrl = `https://www.youtube.com/youtubei/v1/player?key=${Deno.env.get("YOUTUBE_INNERTUBE_KEY") ?? "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"}`;
+  const innertubeBody = {
+    context: {
+      client: {
+        clientName: "WEB",
+        clientVersion: "2.20240101.00.00",
+        hl: "en",
+        gl: "US",
+      },
+    },
+    videoId,
+    playbackContext: {
+      contentPlaybackContext: {
+        html5Preference: "HTML5_PREF_WANTS",
+      },
+    },
+  };
+  debug.attempt_method = "innertube";
+  try {
+    const response = await fetch(innertubeUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": "Mozilla/5.0 (compatible; PadhAI/1.0)",
+        "Origin": "https://www.youtube.com",
+        "Referer": `https://www.youtube.com/watch?v=${videoId}`,
+      },
+      body: JSON.stringify(innertubeBody),
+    });
+    debug.http_status = response.status;
+    const data = await response.json();
+
+    const playability = data?.playabilityStatus;
+    playabilityStatus = typeof playability?.status === "string" ? playability.status : undefined;
+    debug.playability_status = playabilityStatus ?? null;
+    const tracks = data?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+    captionTracksCount = Array.isArray(tracks) ? tracks.length : 0;
+    debug.caption_tracks_count = captionTracksCount;
+
+    if (playabilityStatus !== "OK") {
+      hadBlockedFetch = true;
+    } else if (response.ok && captionTracksCount > 0) {
+      // Prefer English tracks
+      const enTrack = tracks.find((t: any) => t.languageCode?.startsWith("en")) ?? tracks[0];
+      if (enTrack?.baseUrl) {
+        const captionResponse = await fetch(enTrack.baseUrl, {
+          headers: { "User-Agent": "Mozilla/5.0 (compatible; PadhAI/1.0)" },
+        });
+        const captionText = await captionResponse.text();
+        const segments = parseTranscriptXml(captionText);
+        if (segments.length > 0) {
+          return { segments, source: "captions" };
+        }
+      }
+    }
+  } catch (e) {
+    debug.http_status = null;
+  }
+
+  try {
+    const segments = await geminiFallback(videoId, debug);
+    if (segments.length > 0) return { segments, source: "gemini" };
+  } catch (e) {
+    debug.gemini_error = shortGeminiError(e instanceof Error ? e.message : "Gemini request failed");
+  }
+
+  if (hadBlockedFetch || (playabilityStatus !== undefined && playabilityStatus !== "OK")) {
+    throw new Error("FETCH_BLOCKED");
+  }
+  if (playabilityStatus === "OK" && captionTracksCount === 0) {
+    throw new Error("NO_CAPTIONS");
+  }
+  throw new Error("NO_TRANSCRIPT");
 }
 
 async function fetchYouTubeMetadata(videoId: string): Promise<{ title: string; thumbnail: string }> {
@@ -146,7 +329,6 @@ async function extractPptxText(fileData: Uint8Array): Promise<Array<{ text: stri
     for (const slideFile of slideFiles) {
       const slideNum = parseInt(slideFile.match(/slide(\d+)\.xml/)?.[1] ?? "0", 10);
       const content = await zip.files[slideFile].async("text");
-      // Extract text from <a:t> tags
       const textMatches = content.match(/<a:t[^>]*>([^<]*)<\/a:t>/g);
       if (textMatches) {
         const slideText = textMatches
@@ -155,7 +337,6 @@ async function extractPptxText(fileData: Uint8Array): Promise<Array<{ text: stri
           .replace(/\s+/g, " ")
           .trim();
         if (slideText) {
-          // Try to find title (first text in slide, often in a placeholder)
           const sectionMatch = slideText.match(/^[^.!?]{1,100}[.!?]/);
           const section = sectionMatch ? sectionMatch[0] : `Slide ${slideNum}`;
           segments.push({ text: slideText, slide: slideNum, section });
@@ -179,7 +360,6 @@ async function extractDocxText(fileData: Uint8Array): Promise<Array<{ text: stri
     let currentSection = "Document";
     let currentText = "";
 
-    // Parse paragraphs with style info
     const paraRegex = /<w:p[^>]*>.*?<\/w:p>/g;
     const styleRegex = /<w:pStyle[^>]*w:val="([^"]*)"[^>]*\/>/;
     const textRegex = /<w:t[^>]*>([^<]*)<\/w:t>/g;
@@ -224,12 +404,44 @@ function extractTxtText(text: string): Array<{ text: string }> {
   return chunks.map((chunk) => ({ text: chunk }));
 }
 
+function parseManualTranscript(text: string): Array<{ text: string; start_seconds?: number }> {
+  const lines = text.split("\n").map(l => l.trim()).filter(l => l.length > 0);
+  const segments: Array<{ text: string; start_seconds?: number }> = [];
+
+  // Pattern: timestamp on its own line (YouTube "Show transcript" format)
+  // e.g., "0:12", "1:02:45", "[12:30]", "00:12:30"
+  const timestampRegex = /^(?:\[)?(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\])?$/;
+
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const tsMatch = line.match(timestampRegex);
+    if (tsMatch && i + 1 < lines.length) {
+      // This line is a timestamp, next line is text
+      const hours = parseInt(tsMatch[3] ?? "0", 10);
+      const minutes = parseInt(tsMatch[1], 10);
+      const seconds = parseInt(tsMatch[2], 10);
+      const startSeconds = hours * 3600 + minutes * 60 + seconds;
+      const transcriptText = lines[i + 1];
+      if (transcriptText.trim()) {
+        segments.push({ text: transcriptText.trim(), start_seconds: startSeconds });
+      }
+      i += 2;
+    } else {
+      // No timestamp, just text
+      if (line.trim()) {
+        segments.push({ text: line.trim() });
+      }
+      i++;
+    }
+  }
+  return segments;
+}
+
 function detectFileType(buffer: Uint8Array, fileName: string): string | null {
-  // Magic bytes detection
   const header = Array.from(buffer.slice(0, 8)).map((b) => b.toString(16).padStart(2, "0")).join(" ");
-  if (header.startsWith("25 50 44 46")) return "pdf"; // %PDF
+  if (header.startsWith("25 50 44 46")) return "pdf";
   if (header.startsWith("50 4b 03 04") || header.startsWith("50 4b 05 06") || header.startsWith("50 4b 07 08")) {
-    // ZIP-based: PPTX, DOCX, etc. Check internal structure
     return "zip";
   }
   if (header.startsWith("ef bb bf") || /^[\x00-\x7F]*$/.test(new TextDecoder().decode(buffer.slice(0, 100)))) {
@@ -239,75 +451,90 @@ function detectFileType(buffer: Uint8Array, fileName: string): string | null {
 }
 
 serve(async (req) => {
-  if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: corsHeaders });
-  }
-
-  if (req.method !== "POST") {
-    return new Response(JSON.stringify({ success: false, error: "Method not allowed" }), {
-      status: 405,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
-  }
-
-  const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
-  const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-  const supabase = createClient(supabaseUrl, supabaseServiceKey);
-
-  // Verify JWT from Authorization header
-  const authHeader = req.headers.get("Authorization");
-  if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    return new Response(JSON.stringify({ success: false, error: "Missing or invalid authorization" }), {
-      status: 401,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
-  }
-
-  const token = authHeader.slice(7);
-  const { data: { user }, error: authError } = await supabase.auth.getUser(token);
-  if (authError || !user) {
-    return new Response(JSON.stringify({ success: false, error: "Invalid or expired token" }), {
-      status: 401,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
-  }
-
-  let body: ExtractRequest;
+  const debug: Record<string, unknown> = {};
   try {
-    body = await req.json();
-  } catch {
-    return new Response(JSON.stringify({ success: false, error: "Invalid JSON body" }), {
-      status: 400,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
-  }
+    if (req.method === "OPTIONS") {
+      return new Response("ok", { headers: corsHeaders });
+    }
 
-  const { study_set_id, source_type, url, file_data, file_name, file_type, text } = body;
+    if (req.method !== "POST") {
+      return new Response(JSON.stringify({ success: false, error: "Method not allowed" }), {
+        status: 405,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
 
-  // Validate study_set_id
-  if (!study_set_id || typeof study_set_id !== "string") {
-    return new Response(JSON.stringify({ success: false, error: "study_set_id is required" }), {
-      status: 400,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
-  }
+    const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
+    const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+    const supabaseAnonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
+    const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
-  // Verify study_set belongs to user
-  const { data: studySet, error: setError } = await supabase
-    .from("study_sets")
-    .select("id, user_id")
-    .eq("id", study_set_id)
-    .eq("user_id", user.id)
-    .maybeSingle();
+    // Verify JWT from Authorization header
+    const authHeader = req.headers.get("Authorization");
+    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+      return new Response(JSON.stringify({ success: false, error: "Missing or invalid authorization" }), {
+        status: 401,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
 
-  if (setError || !studySet) {
-    return new Response(JSON.stringify({ success: false, error: "Study set not found or access denied" }), {
-      status: 403,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
-  }
+    const token = authHeader.slice(7);
+    const { data: { user }, error: authError } = await supabase.auth.getUser(token);
+    if (authError || !user) {
+      return new Response(JSON.stringify({ success: false, error: "Invalid or expired token" }), {
+        status: 401,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
 
-  try {
+    // Use service role client with explicit user_id check (works even if SUPABASE_ANON_KEY is not set)
+    // For the study_sets lookup, we verify ownership explicitly without relying on RLS
+    let body: ExtractRequest;
+    try {
+      body = await req.json();
+    } catch {
+      return new Response(JSON.stringify({ success: false, error: "Invalid JSON body" }), {
+        status: 400,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    const { study_set_id, source_type, url, file_data, file_name, file_type, text } = body;
+
+    // Validate study_set_id
+    if (!study_set_id || typeof study_set_id !== "string") {
+      return new Response(JSON.stringify({ success: false, error: "study_set_id is required" }), {
+        status: 400,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // Verify study_set belongs to user using service role client with explicit user_id check
+    // (avoids RLS issues; ownership is explicit)
+    const { data: studySet, error: setError } = await supabase
+      .from("study_sets")
+      .select("id, user_id")
+      .eq("id", study_set_id)
+      .eq("user_id", user.id)
+      .maybeSingle();
+
+    if (setError) {
+      console.error("Study set query error", { message: setError.message, code: setError.code, hint: setError.hint });
+      return new Response(JSON.stringify({ success: false, error: `Could not verify study set: ${setError.code}` }), {
+        status: 500,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+    if (!studySet) {
+      return new Response(JSON.stringify({
+        success: false,
+        error: "Study set not found or access denied"
+      }), {
+        status: 404,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
     if (source_type === "youtube") {
       if (!url || typeof url !== "string") {
         return new Response(JSON.stringify({ success: false, error: "YouTube URL is required" }), {
@@ -324,17 +551,48 @@ serve(async (req) => {
         });
       }
 
-      let segments: Array<{ text: string; start_seconds: number }>;
+      let segments: Array<{ text: string; start_seconds?: number }>;
       let metadata: Record<string, unknown>;
       try {
-        const rawSegments = await fetchYouTubeTranscript(videoId);
-        if (rawSegments.length === 0) throw new Error("NO_TRANSCRIPT");
-        segments = groupTranscriptSegments(rawSegments);
+        const result = await fetchYouTubeTranscript(videoId, debug);
+        segments = result.segments;
         const meta = await fetchYouTubeMetadata(videoId);
-        metadata = { video_id: videoId, title: meta.title, thumbnail: meta.thumbnail };
+        metadata = {
+          video_id: videoId,
+          title: meta.title,
+          thumbnail: meta.thumbnail,
+          transcript_source: result.source,
+        };
       } catch (e) {
+        if (e instanceof Error && e.message === "NO_CAPTIONS") {
+          return new Response(JSON.stringify({
+            success: false,
+            error: "This video has no captions available",
+            error_code: "NO_CAPTIONS",
+            debug: sanitizeDebug(debug),
+          }), {
+            status: 400,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+        if (e instanceof Error && e.message === "FETCH_BLOCKED") {
+          return new Response(JSON.stringify({
+            success: false,
+            error: "We couldn't fetch captions automatically. Paste the transcript below.",
+            error_code: "FETCH_BLOCKED",
+            debug: sanitizeDebug(debug),
+          }), {
+            status: 400,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
         if (e instanceof Error && e.message === "NO_TRANSCRIPT") {
-          return new Response(JSON.stringify({ success: false, error: "No transcript available for this video", error_code: "NO_TRANSCRIPT" }), {
+          return new Response(JSON.stringify({
+            success: false,
+            error: "We couldn't extract a transcript from this video",
+            error_code: "NO_TRANSCRIPT",
+            debug: sanitizeDebug(debug),
+          }), {
             status: 400,
             headers: { ...corsHeaders, "Content-Type": "application/json" },
           });
@@ -355,7 +613,24 @@ serve(async (req) => {
         });
       }
 
-      const segments = extractTxtText(text);
+      // Check if this is a manual YouTube transcript paste with timestamps
+      const isManualYoutube = url && parseYouTubeUrl(url);
+      let segments: Array<{ text: string; start_seconds?: number }>;
+      if (isManualYoutube) {
+        segments = parseManualTranscript(text);
+        const meta = await fetchYouTubeMetadata(parseYouTubeUrl(url)!);
+        const metadata = {
+          video_id: parseYouTubeUrl(url),
+          title: meta.title,
+          thumbnail: meta.thumbnail,
+          transcript_source: "manual",
+        };
+        return new Response(JSON.stringify({ success: true, segments, metadata }), {
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      segments = extractTxtText(text);
       return new Response(JSON.stringify({ success: true, segments, metadata: { characters: text.length } }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
@@ -425,8 +700,12 @@ serve(async (req) => {
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   } catch (error) {
-    console.error("Extraction error:", error);
-    return new Response(JSON.stringify({ success: false, error: error instanceof Error ? error.message : "Extraction failed" }), {
+    return new Response(JSON.stringify({
+      success: false,
+      error: "Something went wrong",
+      error_code: "INTERNAL",
+      debug: { message: error instanceof Error ? error.message : String(error) },
+    }), {
       status: 500,
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });

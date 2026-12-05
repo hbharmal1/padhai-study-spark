@@ -7,6 +7,7 @@ import { supabase } from "@/integrations/supabase/client";
 import {
   mimeForFile,
   safeFileName,
+  parseYouTubeUrl,
   type Difficulty,
   type Language,
   type SummaryLevel,
@@ -182,6 +183,8 @@ export async function extractSource(
     body.url = source.url;
   } else if (source.type === "text") {
     body.text = source.text;
+    // Pass URL for manual YouTube transcript paste so edge function can parse timestamps
+    if ((source as any).url) body.url = (source as any).url;
   } else if (source.type === "file" && source.files.length > 0) {
     const file = source.files[0];
     body.file_data = await fileToBase64(file);
@@ -222,12 +225,16 @@ export async function saveExtractedSource(
   source: NewStudySet["source"],
   extracted: ExtractedSource,
 ): Promise<void> {
-  if (source.type === "youtube") {
+  const sourceWithUrl = source as any;
+  const isManualYoutube = source.type === "text" && sourceWithUrl.url && sourceWithUrl.url.includes("youtube");
+
+  if (source.type === "youtube" || isManualYoutube) {
+    const videoId = source.type === "youtube" ? (source as any).videoId : youtubeVideoId(sourceWithUrl.url);
     const { error } = await supabase.from("sources").insert({
       study_set_id: studySetId,
       source_type: "youtube",
-      url: source.url,
-      metadata: extracted.metadata,
+      url: sourceWithUrl.url,
+      metadata: { ...extracted.metadata, video_id: videoId, manual_transcript: isManualYoutube },
       segments: extracted.segments,
     });
     if (error) throw new Error("Could not save YouTube source.");
