@@ -3,6 +3,7 @@ import { labelFor, STATUSES } from "@/lib/study-options";
 import { cn } from "@/lib/utils";
 
 const STYLES: Record<string, string> = {
+  completed: "border-success/30 bg-success/10 text-success",
   ready: "border-success/30 bg-success/10 text-success",
   processing: "border-amber/40 bg-amber-soft text-foreground",
   pending: "border-border bg-muted text-muted-foreground",

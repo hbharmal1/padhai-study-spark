@@ -26,7 +26,9 @@ export const SOURCE_TYPES = [
 
 export const STATUSES = [
   { value: "pending", label: "Pending" },
+  { value: "extracted", label: "Extracted" },
   { value: "processing", label: "Processing" },
+  { value: "completed", label: "Completed" },
   { value: "ready", label: "Ready" },
   { value: "failed", label: "Failed" },
 ] as const;

@@ -27,7 +27,7 @@ interface ExtractResponse {
   error_code?: string;
 }
 
-const GEMINI_MODEL = "gemini-4-hydrogen";
+const GEMINI_MODEL = "gemini-3.5-flash";
 
 function parseYouTubeUrl(url: string): string | null {
   try {

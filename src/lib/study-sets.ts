@@ -110,7 +110,7 @@ export async function createStudySet(input: NewStudySet): Promise<string> {
       language: input.language,
       summary_level: input.summaryLevel,
       difficulty: input.difficulty,
-      status: "processing",
+      status: "pending",
     })
     .select("id")
     .single();
@@ -224,6 +224,7 @@ export async function saveExtractedSource(
   studySetId: string,
   source: NewStudySet["source"],
   extracted: ExtractedSource,
+  userId: string,
 ): Promise<void> {
   const sourceWithUrl = source as any;
   const isManualYoutube = source.type === "text" && sourceWithUrl.url && sourceWithUrl.url.includes("youtube");
@@ -247,14 +248,23 @@ export async function saveExtractedSource(
     });
     if (error) throw new Error("Could not save text source.");
   } else {
+    // For file sources: files were already uploaded in createStudySet.
+    // We only need to save the source records with existing metadata (path, size, content_type).
+    // The segments from extraction replace the placeholder segments.
     for (const file of source.files) {
       const contentType = mimeForFile(file.name);
       if (!contentType) throw new Error(`${file.name} is not a supported file type.`);
-      const path = `${source.files[0] ? "user" : "unknown"}/${studySetId}/${crypto.randomUUID()}-${safeFileName(file.name)}`;
-      const { error: uploadError } = await supabase.storage
-        .from(BUCKET)
-        .upload(path, file, { contentType, upsert: false });
-      if (uploadError) throw new Error(`Could not upload ${file.name}.`);
+      // Find the existing source record to get the path
+      const { data: existingSource } = await supabase
+        .from("sources")
+        .select("metadata")
+        .eq("study_set_id", studySetId)
+        .eq("source_type", "file")
+        .eq("filename", file.name)
+        .maybeSingle();
+
+      const path = existingSource?.metadata?.path ?? `${userId}/${studySetId}/${crypto.randomUUID()}-${safeFileName(file.name)}`;
+
       const { error } = await supabase.from("sources").insert({
         study_set_id: studySetId,
         source_type: "file",
@@ -317,4 +327,163 @@ export async function saveThemePreference(userId: string, theme: Theme) {
     .from("profiles")
     .upsert({ user_id: userId, theme }, { onConflict: "user_id" });
   if (error) throw new Error("Could not save your theme.");
+}
+
+export interface GenerateStudyMaterialInput {
+  study_set_id: string;
+  language: Language;
+  summary_level: SummaryLevel;
+  difficulty: Difficulty;
+}
+
+/** Calls the generate-study-material Edge Function to create notes, flashcards, and quiz. */
+export async function generateStudyMaterial(
+  input: GenerateStudyMaterialInput,
+  accessToken: string,
+): Promise<{ notes_id?: string; flashcards_id?: string; quizzes_id?: string }> {
+  const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/generate-study-material`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify(input),
+  });
+
+  const result = await response.json();
+  if (!response.ok || !result.success) {
+    const error = result.error || "Generation failed";
+    const errorCode = result.error_code;
+    throw new Error(`${error}${errorCode ? ` (${errorCode})` : ""}`);
+  }
+  return { notes_id: result.notes_id, flashcards_id: result.flashcards_id, quizzes_id: result.quizzes_id };
+}
+
+export interface NotesData {
+  id: string;
+  content: { title: string; markdown: string };
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FlashcardData {
+  id: string;
+  front: string;
+  back: string;
+  position: number;
+}
+
+export interface QuizData {
+  id: string;
+  questions: Array<{
+    question: string;
+    options: string[];
+    correct_index: number;
+    explanation: string;
+    source_ref: string;
+  }>;
+  difficulty: string;
+  created_at: string;
+}
+
+export interface QuizAttemptData {
+  id: string;
+  answers: Record<number, number>;
+  score: number;
+  total: number;
+  created_at: string;
+}
+
+export const notesQuery = (studySetId: string) =>
+  queryOptions({
+    queryKey: ["notes", studySetId] as const,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("notes")
+        .select("id, content, created_at, updated_at")
+        .eq("study_set_id", studySetId)
+        .eq("note_type", "summary")
+        .maybeSingle();
+      if (error) throw new Error("Could not load notes.");
+      return data as NotesData | null;
+    },
+  });
+
+export const flashcardsQuery = (studySetId: string) =>
+  queryOptions({
+    queryKey: ["flashcards", studySetId] as const,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("flashcards")
+        .select("id, front, back, position")
+        .eq("study_set_id", studySetId)
+        .order("position", { ascending: true });
+      if (error) throw new Error("Could not load flashcards.");
+      return data as FlashcardData[];
+    },
+  });
+
+export const quizQuery = (studySetId: string) =>
+  queryOptions({
+    queryKey: ["quiz", studySetId] as const,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("quizzes")
+        .select("id, questions, difficulty, created_at")
+        .eq("study_set_id", studySetId)
+        .maybeSingle();
+      if (error) throw new Error("Could not load quiz.");
+      return data as QuizData | null;
+    },
+  });
+
+export const quizAttemptsQuery = (studySetId: string) =>
+  queryOptions({
+    queryKey: ["quiz-attempts", studySetId] as const,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("quiz_attempts")
+        .select("id, answers, score, total, created_at")
+        .eq("study_set_id", studySetId)
+        .order("created_at", { ascending: false });
+      if (error) throw new Error("Could not load quiz attempts.");
+      return data as QuizAttemptData[];
+    },
+  });
+
+export async function saveQuizAttempt(
+  studySetId: string,
+  quizId: string,
+  userId: string,
+  answers: Record<number, number>,
+  score: number,
+  total: number,
+): Promise<void> {
+  const { error } = await supabase.from("quiz_attempts").insert({
+    study_set_id: studySetId,
+    quiz_id: quizId,
+    user_id: userId,
+    answers,
+    score,
+    total,
+  });
+  if (error) throw new Error("Could not save quiz attempt.");
+}
+
+export async function saveFlashcardSession(
+  studySetId: string,
+  userId: string,
+  results: Array<{ flashcard_id: string; known: boolean }>,
+  knownCount: number,
+  unknownCount: number,
+): Promise<void> {
+  const { error } = await supabase.from("flashcard_sessions").insert({
+    study_set_id: studySetId,
+    user_id: userId,
+    results,
+    known_count: knownCount,
+    unknown_count: unknownCount,
+    completed_at: new Date().toISOString(),
+  });
+  if (error) throw new Error("Could not save flashcard session.");
 }

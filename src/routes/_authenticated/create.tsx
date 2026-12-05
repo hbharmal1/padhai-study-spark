@@ -33,7 +33,7 @@ import {
   type Language,
   type SummaryLevel,
 } from "@/lib/study-options";
-import { createStudySet, extractSource, saveExtractedSource, studySetKeys, type NewStudySet, type ExtractedSource } from "@/lib/study-sets";
+import { createStudySet, extractSource, saveExtractedSource, generateStudyMaterial, studySetKeys, type NewStudySet, type ExtractedSource } from "@/lib/study-sets";
 
 export const Route = createFileRoute("/_authenticated/create")({
   head: () => ({ meta: [{ title: "New Study Set — PadhAI" }] }),
@@ -146,23 +146,29 @@ function CreateStudySet() {
   };
 
   const handleExtraction = async () => {
-    if (!pendingSource || !pendingStudySetId) return;
+    if (!pendingSource || !pendingStudySetId) {
+      setError("Study set ID is missing. Please start over.");
+      setStep("form");
+      setSubmitting(false);
+      submittedRef.current = false;
+      return;
+    }
 
     try {
       // Get the session token
       const { data: { session } } = await supabase.auth.getSession();
       if (!session?.access_token) throw new Error("No active session");
 
-      const extracted = await extractSource(pendingStudySetId, pendingSource, user.id, session.access_token);
+            const extracted = await extractSource(pendingStudySetId, pendingSource, user.id, session.access_token);
       setExtractedData(extracted);
 
       // Save the extracted content
-      await saveExtractedSource(pendingStudySetId, pendingSource, extracted);
+      await saveExtractedSource(pendingStudySetId, pendingSource, extracted, user.id);
 
-      // Mark study set as ready
-      await supabase.from("study_sets").update({ status: "ready", error_message: null }).eq("id", pendingStudySetId);
+      // Mark study set as extracted
+      await supabase.from("study_sets").update({ status: "extracted" }).eq("id", pendingStudySetId);
 
-      // Navigate to processing
+      // Navigate to processing (processing page will trigger generate-study-material)
       await queryClient.invalidateQueries({ queryKey: studySetKeys.all });
       await navigate({ to: "/processing/$id", params: { id: pendingStudySetId } });
     } catch (cause) {
@@ -200,7 +206,7 @@ function CreateStudySet() {
       const extracted = await extractSource(pendingStudySetId, sourceWithUrl, user.id, session.access_token);
 
       // The extractSource call will detect the YouTube URL and parse timestamps
-      await saveExtractedSource(pendingStudySetId, { type: "text", text: trimmed }, extracted);
+      await saveExtractedSource(pendingStudySetId, { type: "text", text: trimmed }, extracted, user.id);
 
       await queryClient.invalidateQueries({ queryKey: studySetKeys.all });
       await navigate({ to: "/processing/$id", params: { id: pendingStudySetId } });

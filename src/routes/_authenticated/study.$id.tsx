@@ -15,8 +15,21 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { NotesViewer } from "@/components/notes-viewer";
+import { FlashcardsViewer } from "@/components/flashcards-viewer";
+import { QuizViewer } from "@/components/quiz-viewer";
 import { DIFFICULTIES, LANGUAGES, labelFor, SOURCE_TYPES, SUMMARY_LEVELS } from "@/lib/study-options";
-import { studySetQuery } from "@/lib/study-sets";
+import {
+  studySetQuery,
+  notesQuery,
+  flashcardsQuery,
+  quizQuery,
+  quizAttemptsQuery,
+  type NotesData,
+  type FlashcardData,
+  type QuizData,
+  type QuizAttemptData,
+} from "@/lib/study-sets";
 
 const TABS: ReadonlyArray<{ value: string; label: string; icon: LucideIcon; empty: string; hint: string }> = [
   { value: "notes", label: "Notes", icon: NotebookText, empty: "No notes yet", hint: "Your notes for this study set will appear here." },
@@ -37,10 +50,22 @@ export const Route = createFileRoute("/_authenticated/study/$id")({
 
 function StudyWorkspace() {
   const { id } = Route.useParams();
+  const { user } = Route.useRouteContext();
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
   const { data: set, isPending, isError } = useQuery(studySetQuery(id));
   const activeTab = search.tab ?? "notes";
+
+  // Load data for tabs
+  const { data: notes } = useQuery(notesQuery(id));
+  const { data: flashcards } = useQuery(flashcardsQuery(id));
+  const { data: quiz } = useQuery(quizQuery(id));
+  const { data: quizAttempts } = useQuery(quizAttemptsQuery(id));
+
+  // Collect all segments for citations
+  const allSegments = (set?.sources ?? []).flatMap((s: any) => Array.isArray(s.segments) ? s.segments : []);
+  const youtubeSource = set?.sources?.find((s: any) => s.source_type === "youtube");
+  const youtubeId = youtubeSource?.metadata?.video_id;
 
   if (isPending) {
     return (
@@ -107,17 +132,74 @@ function StudyWorkspace() {
             ))}
           </TabsList>
         </div>
-        {TABS.map(({ value, icon: Icon, empty, hint }) => (
-          <TabsContent key={value} value={value} className="mt-5">
+
+        {/* Notes Tab */}
+        <TabsContent key="notes" value="notes" className="mt-5">
+          {notes ? (
+            <div className="rounded-2xl border border-border bg-card p-6">
+              <NotesViewer
+                markdown={notes.content.markdown}
+                segments={allSegments}
+                youtubeId={youtubeId}
+              />
+            </div>
+          ) : (
             <div className="rounded-2xl border border-dashed border-border bg-card px-6 py-16 text-center">
               <span className="mx-auto flex size-14 items-center justify-center rounded-2xl bg-secondary text-secondary-foreground">
-                <Icon aria-hidden="true" className="size-7" />
+                <NotebookText aria-hidden="true" className="size-7" />
               </span>
-              <h2 className="mt-5 text-lg font-semibold text-foreground">{empty}</h2>
-              <p className="mx-auto mt-1.5 max-w-sm text-sm text-muted-foreground">{hint}</p>
+              <h2 className="mt-5 text-lg font-semibold text-foreground">No notes yet</h2>
+              <p className="mx-auto mt-1.5 max-w-sm text-sm text-muted-foreground">
+                Generate study material to create notes for this study set.
+              </p>
             </div>
-          </TabsContent>
-        ))}
+          )}
+        </TabsContent>
+
+        {/* Flashcards Tab */}
+        <TabsContent key="flashcards" value="flashcards" className="mt-5">
+          <FlashcardsViewer
+            flashcards={flashcards ?? []}
+            studySetId={id}
+            userId={user.id}
+          />
+        </TabsContent>
+
+        {/* Quiz Tab */}
+        <TabsContent key="quiz" value="quiz" className="mt-5">
+          <QuizViewer
+            quiz={quiz ?? null}
+            studySetId={id}
+            userId={user.id}
+            previousAttempts={quizAttempts ?? []}
+          />
+        </TabsContent>
+
+        {/* Chat Tab - placeholder */}
+        <TabsContent key="chat" value="chat" className="mt-5">
+          <div className="rounded-2xl border border-dashed border-border bg-card px-6 py-16 text-center">
+            <span className="mx-auto flex size-14 items-center justify-center rounded-2xl bg-secondary text-secondary-foreground">
+              <MessagesSquare aria-hidden="true" className="size-7" />
+            </span>
+            <h2 className="mt-5 text-lg font-semibold text-foreground">AI Chat coming soon</h2>
+            <p className="mx-auto mt-1.5 max-w-sm text-sm text-muted-foreground">
+              Chat with your study material in Phase 4.
+            </p>
+          </div>
+        </TabsContent>
+
+        {/* Mind Map Tab - placeholder */}
+        <TabsContent key="mindmap" value="mindmap" className="mt-5">
+          <div className="rounded-2xl border border-dashed border-border bg-card px-6 py-16 text-center">
+            <span className="mx-auto flex size-14 items-center justify-center rounded-2xl bg-secondary text-secondary-foreground">
+              <BrainCircuit aria-hidden="true" className="size-7" />
+            </span>
+            <h2 className="mt-5 text-lg font-semibold text-foreground">Mind Map coming soon</h2>
+            <p className="mx-auto mt-1.5 max-w-sm text-sm text-muted-foreground">
+              Visualize connections in your study material in a future update.
+            </p>
+          </div>
+        </TabsContent>
       </Tabs>
     </div>
   );
