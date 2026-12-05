@@ -42,10 +42,10 @@ function Settings() {
 
   useEffect(() => {
     if (isPending || loaded) return;
-    setDisplayName(profile?.display_name ?? user.name ?? "");
+    setDisplayName(profile?.display_name ?? user.user_metadata?.full_name ?? user.user_metadata?.name ?? "");
     if (isLanguage(profile?.preferred_language)) setLanguage(profile.preferred_language);
     setLoaded(true);
-  }, [isPending, loaded, profile, user.name]);
+  }, [isPending, loaded, profile, user.user_metadata?.full_name, user.user_metadata?.name]);
 
   const save = useMutation({
     mutationFn: () => saveProfile(user.id, { displayName: displayName.trim(), preferredLanguage: language }),

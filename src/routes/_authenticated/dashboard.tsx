@@ -166,7 +166,7 @@ function Dashboard() {
     onError: (error) => toast.error(error.message),
   });
 
-  const firstName = user.name?.trim().split(/\s+/)[0];
+  const firstName = (user.user_metadata?.full_name ?? user.user_metadata?.name ?? user.name ?? "").trim().split(/\s+/)[0];
   const term = search.trim().toLowerCase();
   const visible = (sets ?? []).filter((set) => set.title.toLowerCase().includes(term));
 

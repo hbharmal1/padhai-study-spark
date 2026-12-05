@@ -266,7 +266,7 @@ export const profileQuery = (userId: string) =>
     queryFn: async () => {
       const { data, error } = await supabase
         .from("profiles")
-        .select("full_name, email, avatar_url, preferred_language, theme")
+        .select("display_name, email, avatar_url, preferred_language, theme")
         .eq("user_id", userId)
         .maybeSingle();
       if (error) throw new Error("Could not load your profile.");
@@ -282,7 +282,7 @@ export async function saveProfile(
   const { error } = await supabase.from("profiles").upsert(
     {
       user_id: userId,
-      full_name: values.displayName || null,
+      display_name: values.displayName || null,
       preferred_language: values.preferredLanguage,
     },
     { onConflict: "user_id" },
@@ -295,7 +295,7 @@ export async function upsertProfileFromAuthUser(user: import("@supabase/supabase
   const { error } = await supabase.from("profiles").upsert(
     {
       user_id: user.id,
-      full_name: user.user_metadata?.full_name ?? user.user_metadata?.name ?? null,
+      display_name: user.user_metadata?.full_name ?? user.user_metadata?.name ?? null,
       email: user.email ?? null,
       avatar_url: user.user_metadata?.avatar_url ?? user.user_metadata?.picture ?? null,
     },
