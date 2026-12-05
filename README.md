@@ -1,6 +1,6 @@
 # PadhAI
 
-AI study platform. Tagline: "Content daalo, gyaan nikalo".
+Content daalo, gyaan nikalo. PadhAI turns videos, documents, and text into study material.
 Input (YouTube link, PDF/PPTX/DOCX/TXT, pasted text) -> notes, flashcards, quiz, chat, mind map.
 
 ## Stack
@@ -53,9 +53,8 @@ Callback: `/auth/callback` handles OAuth code exchange.
 Profile creation is handled automatically on sign-in via `onAuthStateChange`.
 
 ## Status
-Phase 1 (UI, DB, auth): done.
-Phase 2 (extract-source Edge Function): done.
-Phase 3 (generate-study-material): next.
+Phases 1–4 (UI, authentication, source extraction, study material generation, and study chat): complete.
+Deployment target: Vercel (TanStack Start with Nitro).
 
 ## Roadmap
 Spaced repetition, weak-topic analysis, streaks/XP, exam mode, planner, voice Q&A, OCR, compare docs, study rooms.
