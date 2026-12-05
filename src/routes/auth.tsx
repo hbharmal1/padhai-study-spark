@@ -1,9 +1,11 @@
 import { createFileRoute, Link, redirect } from "@tanstack/react-router";
 import { AlertCircle, Mail } from "lucide-react";
+import { useState } from "react";
 
 import { Logo } from "@/components/brand/logo";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { AuthPasswordForm } from "@/components/auth/AuthPasswordForm";
 import { AuthOtpForm } from "@/components/auth/AuthOtpForm";
 import { GoogleAuthButton } from "@/components/auth/GoogleAuthButton";
 import { AuthDivider } from "@/components/auth/AuthDivider";
@@ -44,6 +46,7 @@ function AuthPage() {
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
   const mode = search.mode === "signup" ? "signup" : "login";
+  const [useOtp, setUseOtp] = useState(false);
 
   const errorMessage = search.error
     ? search.error === "access_denied"
@@ -58,10 +61,15 @@ function AuthPage() {
   };
 
   const handleSwitchMode = () => {
+    setUseOtp(false);
     void navigate({
       search: mode === "signup" ? {} : { mode: "signup" },
       replace: true,
     });
+  };
+
+  const handleSwitchToOtp = () => {
+    setUseOtp(true);
   };
 
   return (
@@ -91,7 +99,16 @@ function AuthPage() {
 
           <AuthDivider />
 
-          <AuthOtpForm mode={mode} onSwitchMode={handleSwitchMode} onSuccess={handleSuccess} />
+          {useOtp ? (
+            <AuthOtpForm mode={mode} onSwitchMode={handleSwitchMode} onSuccess={handleSuccess} />
+          ) : (
+            <AuthPasswordForm
+              mode={mode}
+              onSwitchMode={handleSwitchMode}
+              onSwitchToOtp={handleSwitchToOtp}
+              onSuccess={handleSuccess}
+            />
+          )}
         </div>
       </main>
     </div>

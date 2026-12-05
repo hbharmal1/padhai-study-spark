@@ -146,12 +146,21 @@ function RootShell({ children }: { children: ReactNode }) {
 function RootComponent() {
   const { queryClient, session } = Route.useRouteContext();
   const [mounted, setMounted] = useState(false);
+  const [sessionReady, setSessionReady] = useState(false);
+  const [currentSession, setCurrentSession] = useState<typeof session>(session);
 
   // Set up auth state listener on mount
   useEffect(() => {
     setMounted(true);
 
+    // Get initial session
+    supabase.auth.getSession().then(({ data: { session: initialSession } }) => {
+      setCurrentSession(initialSession);
+      setSessionReady(true);
+    });
+
     const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
+      setCurrentSession(session);
       if (event === "SIGNED_IN" && session?.user) {
         // Create or update profile from auth user
         try {
@@ -186,6 +195,23 @@ function RootComponent() {
     );
   }
 
+  // Wait for session to be ready before rendering authenticated content
+  if (!sessionReady) {
+    return (
+      <ThemeProvider
+        attribute="class"
+        defaultTheme={DEFAULT_THEME}
+        enableSystem
+        storageKey={THEME_STORAGE_KEY}
+      >
+        <QueryClientProvider client={queryClient}>
+          <Outlet />
+          <Toaster richColors position="top-center" />
+        </QueryClientProvider>
+      </ThemeProvider>
+    );
+  }
+
   return (
     <ThemeProvider
       attribute="class"
@@ -195,7 +221,7 @@ function RootComponent() {
     >
       <QueryClientProvider client={queryClient}>
         {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-        <ThemeSync session={session} />
+        <ThemeSync session={currentSession} />
         <Outlet />
         <Toaster richColors position="top-center" />
       </QueryClientProvider>

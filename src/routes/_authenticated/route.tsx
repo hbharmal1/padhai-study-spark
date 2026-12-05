@@ -1,5 +1,7 @@
 import { createFileRoute, Link, Outlet, redirect } from "@tanstack/react-router";
 import { LayoutDashboard, Plus } from "lucide-react";
+import { useEffect } from "react";
+import { useNavigate } from "@tanstack/react-router";
 
 import { Logo } from "@/components/brand/logo";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -8,14 +10,30 @@ import { UserMenu } from "@/components/user-menu";
 
 export const Route = createFileRoute("/_authenticated")({
   beforeLoad: ({ context }) => {
-    if (!context.session) throw redirect({ to: "/auth" });
-    return { user: context.session.user };
+    // On SSR, we don't have the session. Return user from context if available,
+    // otherwise the client-side check in AppLayout will handle it.
+    return { user: context.session?.user ?? null };
   },
   head: () => ({ meta: [{ name: "robots", content: "noindex" }] }),
   component: AppLayout,
 });
 
 function AppLayout() {
+  const { user } = Route.useRouteContext();
+  const navigate = useNavigate();
+
+  // Client-side auth guard - redirect if no user after hydration
+  useEffect(() => {
+    if (user === null) {
+      navigate({ to: "/auth", replace: true });
+    }
+  }, [user, navigate]);
+
+  // Don't render anything until auth check is done
+  if (user === null) {
+    return null;
+  }
+
   return (
     <div className="flex min-h-screen flex-col bg-background">
       <header className="sticky top-0 z-40 border-b border-border bg-background/85 backdrop-blur-md">

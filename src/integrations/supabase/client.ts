@@ -64,14 +64,17 @@ function createSupabaseClient() {
   // Always use auth storage options; do NOT add accessToken as it breaks
   // supabase.auth.getSession(). Use the auth storage/persist/autoRefresh
   // options instead, which is the standard Supabase JavaScript client setup.
+  // Use localStorage in browser (not SSR), with fallback to memory for SSR.
+  const isBrowser = typeof window !== "undefined";
   return createClient<Database>(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
     global: {
       fetch: createSupabaseFetch(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY),
     },
     auth: {
-      storage: brokeredPreviewStorage(),
+      storage: isBrowser ? localStorage : undefined,
       persistSession: true,
       autoRefreshToken: true,
+      detectSessionInUrl: true,
     },
   });
 }
