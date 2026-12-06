@@ -6,7 +6,7 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
-import { generateStudyMaterial, studySetKeys, studySetQuery } from "@/lib/study-sets";
+import { generateStudyMaterial, studySetKeys, studySetQuery, type GenerationProgress } from "@/lib/study-sets";
 import { cn } from "@/lib/utils";
 import { supabase } from "@/integrations/supabase/client";
 
@@ -28,16 +28,17 @@ function Processing() {
   });
 
   const generatingRef = useRef(false);
-  const startTimeRef = useRef<number>(Date.now());
+  const lastProgressAtRef = useRef<number>(Date.now());
   const [timedOut, setTimedOut] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
+  const [generationProgress, setGenerationProgress] = useState<GenerationProgress | null>(null);
 
   const status = set?.status;
 
-  // Timeout check (3 minutes)
+  // Large files run in saved chunks. Only show retry after progress has stopped.
   useEffect(() => {
     const timer = setInterval(() => {
-      if (Date.now() - startTimeRef.current > 3 * 60 * 1000) {
+      if (Date.now() - lastProgressAtRef.current > 120 * 1000) {
         setTimedOut(true);
       }
     }, 5000);
@@ -73,6 +74,10 @@ function Processing() {
               difficulty: (set.difficulty as any) ?? "medium",
             },
             session.access_token,
+            (progress) => {
+              lastProgressAtRef.current = Date.now();
+              setGenerationProgress(progress);
+            },
           );
           console.log("[Processing] generateStudyMaterial success:", res);
           await queryClient.invalidateQueries({ queryKey: studySetKeys.detail(id) });
@@ -94,8 +99,9 @@ function Processing() {
   const retryGeneration = async () => {
     try {
       generatingRef.current = false;
-      startTimeRef.current = Date.now();
+      lastProgressAtRef.current = Date.now();
       setTimedOut(false);
+      setGenerationProgress(null);
       setRetryCount((c) => c + 1);
 
       await supabase
@@ -142,6 +148,15 @@ function Processing() {
         {set?.title ?? "Preparing your study set"}
       </h1>
       <p className="mt-1 text-sm text-muted-foreground">Status: <span className="font-medium capitalize">{status ?? "pending"}</span></p>
+      {generationProgress && (
+        <p className="mt-2 text-sm text-muted-foreground" aria-live="polite">
+          {generationProgress.phase === "reading"
+            ? "Reading the uploaded material…"
+            : generationProgress.phase === "summarizing"
+              ? `Processing large file sections: ${generationProgress.completed} / ${generationProgress.total}`
+              : "Creating notes, flashcards, and quiz…"}
+        </p>
+      )}
       <Progress
         value={status === "completed" ? 100 : status === "processing" ? 66 : 33}
         aria-label="Progress"

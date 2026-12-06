@@ -64,7 +64,7 @@ export function QuizViewer({ quiz, studySetId, userId, previousAttempts }: QuizV
 
     // Save attempt
     try {
-      await supabase.from("quiz_attempts").insert({
+      const { error } = await supabase.from("quiz_attempts").insert({
         study_set_id: studySetId,
         quiz_id: quiz.id,
         user_id: userId,
@@ -72,6 +72,10 @@ export function QuizViewer({ quiz, studySetId, userId, previousAttempts }: QuizV
         score: correct,
         total: totalQuestions,
       });
+      if (error) {
+        console.error("Failed to save quiz attempt:", { code: error.code, message: error.message });
+        toast.error("Could not save attempt");
+      }
     } catch (error) {
       console.error("Failed to save quiz attempt:", error);
       toast.error("Could not save attempt");

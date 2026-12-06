@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { fileProblem, MAX_FILE_BYTES, mimeForFile, youtubeVideoId } from "@/lib/study-options";
+import { fileProblem, MAX_FILE_BYTES, mimeForFile, normalizeTitle, youtubeVideoId } from "@/lib/study-options";
 
 describe("study set inputs", () => {
+  it("normalizes titles by trimming whitespace and ignoring case", () => {
+    expect(normalizeTitle("  Biology  ")).toBe("biology");
+    expect(normalizeTitle("BIOLOGY")).toBe(normalizeTitle("biology"));
+  });
   it("accepts only PDF, PPTX, DOCX and TXT uploads", () => {
     for (const name of ["a.pdf", "Deck.PPTX", "essay.docx", "notes.txt"]) {
       expect(mimeForFile(name)).not.toBeNull();

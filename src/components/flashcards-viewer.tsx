@@ -2,6 +2,7 @@ import { useState, useCallback, useEffect } from "react";
 import { Shuffle, RotateCcw, Check, X, ArrowLeft, ArrowRight, Brain } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { supabase } from "@/integrations/supabase/client";
+import { toast } from "sonner";
 
 interface Flashcard {
   id: string;
@@ -43,7 +44,7 @@ export function FlashcardsViewer({ flashcards, studySetId, userId }: FlashcardsV
     setUnknownCount(0);
   }, [flashcards]);
 
-  const currentCard = shuffledIndices.length > 0 ? flashcards[currentIndex] : null;
+  const currentCard = shuffledIndices.length > 0 ? flashcards[shuffledIndices[currentIndex]] : null;
 
   const handleFlip = useCallback(() => {
     setIsFlipped(true);
@@ -81,7 +82,7 @@ export function FlashcardsViewer({ flashcards, studySetId, userId }: FlashcardsV
     }));
 
     try {
-      await supabase.from("flashcard_sessions").insert({
+      const { error } = await supabase.from("flashcard_sessions").insert({
         study_set_id: studySetId,
         user_id: userId,
         results: sessionResults,
@@ -89,8 +90,13 @@ export function FlashcardsViewer({ flashcards, studySetId, userId }: FlashcardsV
         unknown_count: unknownCount,
         completed_at: new Date().toISOString(),
       });
+      if (error) {
+        console.error("Failed to save flashcard session:", { code: error.code, message: error.message });
+        toast.error("Could not save flashcard session");
+      }
     } catch (error) {
       console.error("Failed to save flashcard session:", error);
+      toast.error("Could not save flashcard session");
     }
   };
 

@@ -34,7 +34,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
-import { LANGUAGES, labelFor, MAX_TITLE_CHARS, SOURCE_TYPES } from "@/lib/study-options";
+import { LANGUAGES, labelFor, MAX_TITLE_CHARS, normalizeTitle, SOURCE_TYPES } from "@/lib/study-options";
 import {
   deleteStudySet,
   renameStudySet,
@@ -140,6 +140,7 @@ function Dashboard() {
   const [search, setSearch] = useState("");
   const [renaming, setRenaming] = useState<StudySetSummary | null>(null);
   const [renameValue, setRenameValue] = useState("");
+  const [renameError, setRenameError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<StudySetSummary | null>(null);
 
   const renameMutation = useMutation({
@@ -152,7 +153,10 @@ function Dashboard() {
       setRenaming(null);
       toast.success("Study set renamed.");
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => {
+      if (error.message === "You already have a study set with this name") setRenameError(error.message);
+      else toast.error(error.message);
+    },
   });
 
   const deleteMutation = useMutation({
@@ -174,6 +178,11 @@ function Dashboard() {
     event.preventDefault();
     const title = renameValue.trim();
     if (!renaming || !title || renameMutation.isPending) return;
+    if ((sets ?? []).some((set) => set.id !== renaming.id && normalizeTitle(set.title) === normalizeTitle(title))) {
+      setRenameError("You already have a study set with this name");
+      return;
+    }
+    setRenameError(null);
     renameMutation.mutate({ id: renaming.id, title });
   };
 
@@ -254,6 +263,7 @@ function Dashboard() {
                 set={set}
                 onRename={() => {
                   setRenameValue(set.title);
+                  setRenameError(null);
                   setRenaming(set);
                 }}
                 onDelete={() => setDeleting(set)}
@@ -263,7 +273,7 @@ function Dashboard() {
         )}
       </section>
 
-      <Dialog open={renaming !== null} onOpenChange={(open) => !open && setRenaming(null)}>
+      <Dialog open={renaming !== null} onOpenChange={(open) => { if (!open) { setRenaming(null); setRenameError(null); } }}>
         <DialogContent>
           <form onSubmit={submitRename}>
             <DialogHeader>
@@ -276,10 +286,11 @@ function Dashboard() {
                 id="rename-title"
                 value={renameValue}
                 maxLength={MAX_TITLE_CHARS}
-                onChange={(event) => setRenameValue(event.target.value)}
+                onChange={(event) => { setRenameValue(event.target.value); setRenameError(null); }}
                 required
                 autoFocus
               />
+              {renameError && <p className="text-sm text-destructive" role="alert">{renameError}</p>}
             </div>
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setRenaming(null)}>

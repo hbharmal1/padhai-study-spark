@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { FileText, Loader2, Sparkles, Type, Upload, X, Youtube, AlertCircle } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -27,13 +27,14 @@ import {
   MAX_TEXT_CHARS,
   MAX_TITLE_CHARS,
   MIN_TEXT_CHARS,
+  normalizeTitle,
   SUMMARY_LEVELS,
   youtubeVideoId,
   type Difficulty,
   type Language,
   type SummaryLevel,
 } from "@/lib/study-options";
-import { createStudySet, extractSource, saveExtractedSource, generateStudyMaterial, studySetKeys, type NewStudySet, type ExtractedSource } from "@/lib/study-sets";
+import { createStudySet, extractSource, saveExtractedSource, studySetKeys, studySetTitlesQuery, type NewStudySet } from "@/lib/study-sets";
 
 export const Route = createFileRoute("/_authenticated/create")({
   head: () => ({ meta: [{ title: "New Study Set — PadhAI" }] }),
@@ -51,6 +52,7 @@ function CreateStudySet() {
   const { user } = Route.useRouteContext();
   const navigate = Route.useNavigate();
   const queryClient = useQueryClient();
+  const { refetch: refetchTitles } = useQuery(studySetTitlesQuery(user.id));
 
   const [tab, setTab] = useState<SourceTab>("youtube");
   const [title, setTitle] = useState("");
@@ -64,7 +66,6 @@ function CreateStudySet() {
   const [submitting, setSubmitting] = useState(false);
   const [step, setStep] = useState<CreateStep>("form");
   const [manualTranscript, setManualTranscript] = useState("");
-  const [extractedData, setExtractedData] = useState<ExtractedSource | null>(null);
   const [pendingSource, setPendingSource] = useState<NewStudySet["source"] | null>(null);
   const [pendingStudySetId, setPendingStudySetId] = useState<string | null>(null);
   // State updates are async; the ref blocks a second click in the same tick.
@@ -114,10 +115,20 @@ function CreateStudySet() {
     const source = buildSource();
     if (typeof source === "string") return setError(source);
 
+    // A fresh form submission must never reuse the last attempt's extraction ID.
+    setPendingSource(null);
+    setPendingStudySetId(null);
     submittedRef.current = true;
     setSubmitting(true);
     setError(null);
     try {
+      const { data: existingTitles } = await refetchTitles();
+      if ((existingTitles ?? []).some((studySet) => normalizeTitle(studySet.title) === normalizeTitle(cleanTitle))) {
+        setError("You already have a study set with this name");
+        submittedRef.current = false;
+        setSubmitting(false);
+        return;
+      }
       const id = await createStudySet({
         userId: user.id,
         title: cleanTitle,
@@ -159,11 +170,21 @@ function CreateStudySet() {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session?.access_token) throw new Error("No active session");
 
-            const extracted = await extractSource(pendingStudySetId, pendingSource, user.id, session.access_token);
-      setExtractedData(extracted);
-
-      // Save the extracted content
-      await saveExtractedSource(pendingStudySetId, pendingSource, extracted, user.id);
+      if (pendingSource.type === "file") {
+        // Process every selected file independently. The extraction endpoint accepts
+        // one file per request, and each file must keep its own text segments.
+        const results = await Promise.all(pendingSource.files.map(async (file) => {
+          const singleFileSource = { type: "file" as const, files: [file] };
+          const extracted = await extractSource(pendingStudySetId, singleFileSource, user.id, session.access_token);
+          return { source: singleFileSource, extracted };
+        }));
+        for (const result of results) {
+          await saveExtractedSource(pendingStudySetId, result.source, result.extracted, user.id);
+        }
+      } else {
+        const extracted = await extractSource(pendingStudySetId, pendingSource, user.id, session.access_token);
+        await saveExtractedSource(pendingStudySetId, pendingSource, extracted, user.id);
+      }
 
       // Mark study set as extracted
       await supabase.from("study_sets").update({ status: "extracted" }).eq("id", pendingStudySetId);
@@ -175,7 +196,9 @@ function CreateStudySet() {
       const errorMessage = cause instanceof Error ? cause.message : "Extraction failed. Please try again.";
       if ((errorMessage.includes("NO_CAPTIONS") || errorMessage.includes("FETCH_BLOCKED") || errorMessage.includes("NO_TRANSCRIPT")) && pendingSource?.type === "youtube") {
         setStep("manual-transcript");
-        setError(null);
+        // Keep the sanitized extraction diagnostics visible so a failed
+        // automatic retry explains whether setup, model access, or YouTube failed.
+        setError(errorMessage);
         setSubmitting(false);
         submittedRef.current = false;
       } else {
@@ -237,7 +260,7 @@ function CreateStudySet() {
               value={title}
               maxLength={MAX_TITLE_CHARS}
               placeholder="e.g. Photosynthesis — Chapter 6"
-              onChange={(event) => setTitle(event.target.value)}
+              onChange={(event) => { setTitle(event.target.value); setError(null); }}
               className="bg-card"
               required
             />
@@ -402,7 +425,7 @@ function CreateStudySet() {
         {error ? (
           <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-4">
             <p className="text-sm font-medium text-destructive">{error}</p>
-            {step === "form" && (
+            {step === "form" && pendingSource && pendingStudySetId && (
               <Button type="button" variant="outline" size="sm" className="mt-2" onClick={() => { setStep("extracting"); setSubmitting(true); }}>
                 Retry extraction
               </Button>
@@ -448,6 +471,14 @@ function CreateStudySet() {
                 onChange={(event) => setManualTranscript(event.target.value)}
               />
               <div className="flex gap-3 justify-end">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => { setError(null); setSubmitting(true); setStep("extracting"); }}
+                  disabled={submitting}
+                >
+                  Retry automatic fetch
+                </Button>
                 <Button type="button" variant="outline" onClick={() => { setStep("form"); submittedRef.current = false; setSubmitting(false); }}>
                   Go back
                 </Button>

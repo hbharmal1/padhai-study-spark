@@ -53,8 +53,23 @@ Callback: `/auth/callback` handles OAuth code exchange.
 Profile creation is handled automatically on sign-in via `onAuthStateChange`.
 
 ## Status
-Phases 1–4 (UI, authentication, source extraction, study material generation, and study chat): complete.
+Authentication, source extraction, study material generation, and the initial study workspace are implemented. The study-chat Edge Function exists; its Chat UI is not built yet. The Edge Function shared foundation currently serves study-chat; extract-source and generate-study-material still need migration to the shared helpers.
 Deployment target: Vercel (TanStack Start with Nitro).
 
 ## Roadmap
-Spaced repetition, weak-topic analysis, streaks/XP, exam mode, planner, voice Q&A, OCR, compare docs, study rooms.
+1. NotebookLM-style workspace
+2. Chat UI with streaming
+3. Notes: table of contents, manual notes, and voice dictation
+4. Mind map and Mermaid diagrams
+5. Audio overview (browser text-to-speech first)
+6. Export
+7. Settings
+8. Security and polish
+
+## Performance principles
+- Run independent Gemini calls in parallel.
+- Use the heavy model for complex generation and the light model for simple tasks.
+- Stream chat responses.
+- Chunk large inputs and use background jobs with real progress reporting.
+- Lazy-load large libraries and features when opened.
+- Keep shared Edge Function helpers in `supabase/functions/_shared/`.

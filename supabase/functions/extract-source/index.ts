@@ -27,7 +27,9 @@ interface ExtractResponse {
   error_code?: string;
 }
 
-const GEMINI_MODEL = "gemini-3.5-flash";
+// The first model follows Google's current YouTube transcription example. Keep
+// a second video-capable model available for temporary capacity errors.
+const YOUTUBE_VIDEO_MODELS = ["gemini-3.8-flash", "gemini-4-hydrogen"];
 
 function parseYouTubeUrl(url: string): string | null {
   try {
@@ -45,31 +47,53 @@ function parseYouTubeUrl(url: string): string | null {
   return null;
 }
 
-function isBotCheckPage(html: string): boolean {
-  const lower = html.toLowerCase();
-  return lower.includes("sign in to confirm you") ||
-         lower.includes("not a bot") ||
-         lower.includes("consent") ||
-         lower.includes("before you continue") ||
-         lower.includes("captcha") ||
-         lower.includes("unusual traffic");
-}
-
 function parseTranscriptXml(xml: string): Array<{ text: string; start_seconds: number }> {
   const segments: Array<{ text: string; start_seconds: number }> = [];
-  const textRegex = /<text[^>]*start="([^"]*)"[^>]*dur="([^"]*)"[^>]*>([^<]*)<\/text>/g;
-  let match;
-  while ((match = textRegex.exec(xml)) !== null) {
-    const start = parseFloat(match[1]);
-    const text = match[3]
-      .replace(/&amp;/g, "&")
-      .replace(/&lt;/g, "<")
-      .replace(/&gt;/g, ">")
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'");
-    if (text.trim()) {
-      segments.push({ text: text.trim(), start_seconds: start });
+  const decode = (value: string) => value
+    .replace(/<[^>]*>/g, "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)))
+    .replace(/&#x([\da-f]+);/gi, (_, code) => String.fromCodePoint(parseInt(code, 16)))
+    .trim();
+
+  // YouTube's fmt=json3 format is the most reliable caption response.
+  try {
+    const data = JSON.parse(xml);
+    for (const event of data?.events ?? []) {
+      const text = (event.segs ?? []).map((segment: any) => segment.utf8 ?? "").join("").trim();
+      if (text && typeof event.tStartMs === "number") {
+        segments.push({ text, start_seconds: event.tStartMs / 1000 });
+      }
     }
+    if (segments.length) return segments;
+  } catch {
+    // Caption body is XML or WebVTT; handle those formats below.
+  }
+
+  const xmlRegex = /<(?:text|p)\b([^>]*)>([\s\S]*?)<\/(?:text|p)>/g;
+  let match;
+  while ((match = xmlRegex.exec(xml)) !== null) {
+    const attrs = match[1];
+    const startMatch = attrs.match(/\bstart="([^"]+)"/) ?? attrs.match(/\bt="(\d+)"/);
+    if (!startMatch) continue;
+    const rawStart = Number(startMatch[1]);
+    const start = attrs.includes(' t="') ? rawStart / 1000 : rawStart;
+    const text = decode(match[2]);
+    if (text) segments.push({ text, start_seconds: start });
+  }
+
+  if (segments.length) return segments;
+  // Some YouTube endpoints return WebVTT instead of XML.
+  for (const cue of xml.matchAll(/(?:(\d{2}:)?\d{2}:\d{2}\.\d{3})\s+-->\s+((?:\d{2}:)?\d{2}:\d{2}\.\d{3})\s*\n([\s\S]*?)(?=\n\s*\n|$)/g)) {
+    const stamp = cue[0].split(" --> ")[0].trim();
+    const parts = stamp.split(":").map(Number);
+    const start = parts.length === 3 ? parts[0] * 3600 + parts[1] * 60 + parts[2] : parts[0] * 60 + parts[1];
+    const text = decode(cue[3].replace(/\n/g, " "));
+    if (text) segments.push({ text, start_seconds: start });
   }
   return segments;
 }
@@ -104,7 +128,9 @@ function sanitizeDebug(debug: Record<string, unknown>): Record<string, unknown> 
     playability_status: debug.playability_status ?? null,
     caption_tracks_count: debug.caption_tracks_count ?? null,
     gemini_http_status: debug.gemini_http_status ?? null,
+    gemini_model: debug.gemini_model ?? null,
     gemini_error: debug.gemini_error ?? null,
+    gemini_response_shape: debug.gemini_response_shape ?? null,
   };
 }
 
@@ -116,60 +142,147 @@ function shortGeminiError(message: unknown): string | null {
     .slice(0, 180);
 }
 
+function getGeminiOutputText(data: any): string {
+  const root = data?.interaction ?? data;
+  const direct = [root?.output_text, data?.output_text, root?.output, data?.output]
+    .find((value) => typeof value === "string" && value.trim());
+  if (typeof direct === "string") return direct.trim();
+
+  const steps = root?.steps ?? root?.outputs ?? data?.steps ?? data?.outputs;
+  if (!Array.isArray(steps)) return "";
+
+  const textParts: string[] = [];
+  for (const step of steps) {
+    // The API has used both `steps` and the legacy `outputs` envelope. Read
+    // model output text only; never accidentally feed the user prompt back in.
+    if (step?.type && !["model_output", "text"].includes(step.type)) continue;
+    const content = step?.content ?? step?.parts ?? step;
+    const items = Array.isArray(content) ? content : [content];
+    for (const item of items) {
+      if (typeof item?.text === "string" && item.text.trim()) textParts.push(item.text.trim());
+    }
+  }
+  return textParts.join("\n");
+}
+
 async function geminiFallback(
   videoId: string,
   debug: Record<string, unknown>,
 ): Promise<Array<{ text: string; start_seconds?: number }>> {
   const geminiKey = Deno.env.get("GEMINI_API_KEY");
-  if (!geminiKey) return [];
+  if (!geminiKey) {
+    debug.gemini_error = "GEMINI_API_KEY is not set";
+    return [];
+  }
 
   debug.attempt_method = "gemini";
-  const response = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": geminiKey,
-    },
-    body: JSON.stringify({
-      model: GEMINI_MODEL,
-      input: [
-        {
-          type: "text",
-          text: `Extract a verbatim transcript from this public YouTube video. Return only JSON with a segments array; each item has text and start_seconds only when the timestamp is known. Use an empty segments array if you cannot access a transcript. Do not invent timestamps.`,
+  const responseSchema = {
+    type: "object",
+    properties: {
+      segments: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            text: { type: "string" },
+            start_seconds: { type: "number" },
+          },
+          required: ["text"],
         },
-        { type: "video", uri: `https://www.youtube.com/watch?v=${videoId}` },
-      ],
-    }),
-  });
+      },
+    },
+    required: ["segments"],
+  };
 
-  debug.gemini_http_status = response.status;
-  const data = await response.json();
-  if (!response.ok) {
-    debug.gemini_error = shortGeminiError(data?.error?.message);
-    return [];
+  let lastError = "Gemini could not transcribe speech from this video";
+  for (const model of YOUTUBE_VIDEO_MODELS) {
+    debug.gemini_model = model;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let response: Response;
+      try {
+        response = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+          method: "POST",
+          signal: AbortSignal.timeout(100_000),
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": geminiKey,
+            "Api-Revision": "2026-05-20",
+          },
+          body: JSON.stringify({
+            model,
+            store: false,
+            input: [
+              {
+                type: "video",
+                uri: `https://www.youtube.com/watch?v=${videoId}`,
+                mime_type: "video/mp4",
+              },
+              {
+                type: "text",
+                text: "Transcribe the spoken audio in this public YouTube video. Return the actual spoken words in order, grouped into short readable utterances. Add start_seconds for a segment only when the video provides a reliable timestamp; never guess timestamps. Do not summarize, translate, or infer speech from visuals. Return an empty segments array only if the video's audio cannot be accessed or contains no speech.",
+              },
+            ],
+            response_format: {
+              type: "text",
+              mime_type: "application/json",
+              schema: responseSchema,
+            },
+          }),
+        });
+      } catch (error) {
+        lastError = `${model}: ${shortGeminiError(error instanceof Error ? error.message : "request failed") ?? "request failed"}`;
+        break;
+      }
+
+      debug.gemini_http_status = response.status;
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        lastError = `${model}: ${shortGeminiError(data?.error?.message) ?? `Gemini HTTP ${response.status}`}`;
+        const retryable = response.status === 429 || response.status >= 500;
+        if (retryable && attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 700));
+          continue;
+        }
+        break;
+      }
+
+      const outputText = getGeminiOutputText(data);
+      if (!outputText.trim()) {
+        const root = data?.interaction ?? data;
+        const fields = Object.keys(root ?? {}).slice(0, 8).join(", ") || "none";
+        const status = typeof root?.status === "string" ? root.status : "unknown status";
+        debug.gemini_response_shape = `status=${status}; fields=${fields}`;
+        lastError = `${model}: Gemini returned HTTP 200 with no text (${status}; fields: ${fields})`;
+        break;
+      }
+
+      try {
+        const jsonText = outputText.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+        const parsed = JSON.parse(jsonText);
+        const segments = Array.isArray(parsed?.segments)
+          ? parsed.segments
+            .filter((segment: any) => typeof segment.text === "string" && segment.text.trim())
+            .map((segment: any) => ({
+              text: segment.text.trim(),
+              ...(typeof segment.start_seconds === "number" ? { start_seconds: segment.start_seconds } : {}),
+            }))
+          : [];
+        if (segments.length) return segments;
+        lastError = `${model}: Gemini returned no transcript segments`;
+      } catch {
+        // Some model responses ignore JSON formatting while still returning
+        // the requested transcript. Preserve that transcript as one segment.
+        if (outputText.length >= 20 && !outputText.trimStart().startsWith("{")) {
+          return [{ text: outputText.trim() }];
+        }
+        lastError = `${model}: Gemini returned an invalid transcript response`;
+      }
+      break;
+    }
   }
 
-  const outputText = typeof data?.output_text === "string"
-    ? data.output_text
-    : data?.output?.flatMap((item: any) => item?.content ?? [])
-      .find((item: any) => typeof item?.text === "string")?.text;
-  if (typeof outputText !== "string") return [];
-
-  try {
-    const jsonText = outputText.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-    const parsed = JSON.parse(jsonText);
-    return Array.isArray(parsed?.segments)
-      ? parsed.segments
-        .filter((segment: any) => typeof segment.text === "string" && segment.text.trim())
-        .map((segment: any) => ({
-          text: segment.text.trim(),
-          ...(typeof segment.start_seconds === "number" ? { start_seconds: segment.start_seconds } : {}),
-        }))
-      : [];
-  } catch {
-    debug.gemini_error = "Gemini returned an invalid transcript response";
-    return [];
-  }
+  debug.gemini_error = lastError;
+  return [];
 }
 
 async function fetchYouTubeTranscript(
@@ -180,32 +293,8 @@ async function fetchYouTubeTranscript(
   let playabilityStatus: string | undefined;
   let captionTracksCount: number | undefined;
 
-  // Try 1: Direct timedtext endpoint (legacy)
-  const timedtextLangs = ["en", "en-US", "en-GB", "hi", "mr", "es", "fr", "de", "ja", "ko", "pt", "ru", "zh"];
-  for (const lang of timedtextLangs) {
-    const url = `https://www.youtube.com/api/timedtext?v=${videoId}&lang=${lang}&fmt=json3`;
-    debug.attempt_method = "timedtext";
-    try {
-      const response = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0 (compatible; PadhAI/1.0)" } });
-      debug.http_status = response.status;
-      const text = await response.text();
-      const isBlockedPage = isBotCheckPage(text);
-      if (isBlockedPage) hadBlockedFetch = true;
-
-      if (!response.ok) continue;
-      if (isBlockedPage) continue;
-
-      const segments = parseTranscriptXml(text);
-      if (segments.length > 0) {
-        return { segments, source: "captions" };
-      }
-    } catch (e) {
-      debug.http_status = null;
-      hadBlockedFetch ||= e instanceof Error && /bot|captcha|sign in/i.test(e.message);
-    }
-  }
-
-  // Try 2: Innertube player endpoint (modern)
+  // Ask YouTube for available caption tracks first. A serial language-by-language
+  // timedtext loop caused long waits when YouTube rejected or throttled requests.
   const innertubeUrl = `https://www.youtube.com/youtubei/v1/player?key=${Deno.env.get("YOUTUBE_INNERTUBE_KEY") ?? "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"}`;
   const innertubeBody = {
     context: {
@@ -227,6 +316,7 @@ async function fetchYouTubeTranscript(
   try {
     const response = await fetch(innertubeUrl, {
       method: "POST",
+      signal: AbortSignal.timeout(12_000),
       headers: {
         "Content-Type": "application/json",
         "User-Agent": "Mozilla/5.0 (compatible; PadhAI/1.0)",
@@ -251,7 +341,10 @@ async function fetchYouTubeTranscript(
       // Prefer English tracks
       const enTrack = tracks.find((t: any) => t.languageCode?.startsWith("en")) ?? tracks[0];
       if (enTrack?.baseUrl) {
-        const captionResponse = await fetch(enTrack.baseUrl, {
+        const captionUrl = new URL(enTrack.baseUrl);
+        captionUrl.searchParams.set("fmt", "json3");
+        const captionResponse = await fetch(captionUrl, {
+          signal: AbortSignal.timeout(12_000),
           headers: { "User-Agent": "Mozilla/5.0 (compatible; PadhAI/1.0)" },
         });
         const captionText = await captionResponse.text();
@@ -263,6 +356,27 @@ async function fetchYouTubeTranscript(
     }
   } catch (e) {
     debug.http_status = null;
+  }
+
+  // Legacy fallback for videos where the player response omits captionTracks.
+  // Discover the video's real language first instead of waiting on many guesses.
+  try {
+    debug.attempt_method = "timedtext";
+    const response = await fetch(`https://www.youtube.com/api/timedtext?v=${videoId}&type=list`, {
+      signal: AbortSignal.timeout(8_000),
+      headers: { "User-Agent": "Mozilla/5.0 (compatible; PadhAI/1.0)" },
+    });
+    debug.http_status = response.status;
+    const trackList = await response.text();
+    const lang = trackList.match(/\blang_code="([^"]+)"/)?.[1] ?? "en";
+    const captionResponse = await fetch(`https://www.youtube.com/api/timedtext?v=${videoId}&lang=${encodeURIComponent(lang)}&fmt=json3`, {
+      signal: AbortSignal.timeout(8_000),
+      headers: { "User-Agent": "Mozilla/5.0 (compatible; PadhAI/1.0)" },
+    });
+    const segments = parseTranscriptXml(await captionResponse.text());
+    if (captionResponse.ok && segments.length) return { segments, source: "captions" };
+  } catch {
+    // Continue to the optional Gemini fallback.
   }
 
   try {

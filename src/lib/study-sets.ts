@@ -50,8 +50,18 @@ export const studySetQuery = (id: string) =>
     },
   });
 
+export const studySetTitlesQuery = (userId: string) => queryOptions({
+  queryKey: [...studySetKeys.all, "titles", userId] as const,
+  queryFn: async () => {
+    const { data, error } = await supabase.from("study_sets").select("id, title").eq("user_id", userId);
+    if (error) throw new Error("Could not check existing study set names.");
+    return data ?? [];
+  },
+});
+
 export async function renameStudySet(id: string, title: string) {
   const { error } = await supabase.from("study_sets").update({ title }).eq("id", id);
+  if (error?.code === "23505") throw new Error("You already have a study set with this name");
   if (error) throw new Error("Could not rename the study set.");
 }
 
@@ -114,6 +124,7 @@ export async function createStudySet(input: NewStudySet): Promise<string> {
     })
     .select("id")
     .single();
+  if (createError?.code === "23505") throw new Error("You already have a study set with this name");
   if (createError || !created) throw new Error("Could not create the study set.");
   const studySetId = created.id;
   const uploaded: string[] = [];
@@ -201,11 +212,24 @@ export async function extractSource(
     body: JSON.stringify(body),
   });
 
-  const result = await response.json();
+  const responseText = await response.text();
+  let result: Record<string, any>;
+  try {
+    result = JSON.parse(responseText);
+  } catch {
+    const detail = response.status === 404
+      ? "The extract-source function isn't deployed to the connected Supabase project yet."
+      : `The extract-source function returned an unexpected response (HTTP ${response.status}).`;
+    throw new Error(detail);
+  }
   if (!response.ok || !result.success) {
     const error = result.error || "Extraction failed";
     const errorCode = result.error_code;
-    throw new Error(`${error}${errorCode ? ` (${errorCode})` : ""}`);
+    const debug = result.debug as Record<string, unknown> | undefined;
+    const geminiError = typeof debug?.gemini_error === "string" ? debug.gemini_error : null;
+    const geminiStatus = typeof debug?.gemini_http_status === "number" ? `Gemini HTTP ${debug.gemini_http_status}` : null;
+    const diagnostics = [geminiStatus, geminiError].filter(Boolean).join(": ");
+    throw new Error(`${error}${errorCode ? ` (${errorCode})` : ""}${diagnostics ? ` — ${diagnostics}` : ""}`);
   }
   return { segments: result.segments, metadata: result.metadata };
 }
@@ -231,21 +255,30 @@ export async function saveExtractedSource(
 
   if (source.type === "youtube" || isManualYoutube) {
     const videoId = source.type === "youtube" ? (source as any).videoId : youtubeVideoId(sourceWithUrl.url);
-    const { error } = await supabase.from("sources").insert({
-      study_set_id: studySetId,
-      source_type: "youtube",
+    const values = {
       url: sourceWithUrl.url,
       metadata: { ...extracted.metadata, video_id: videoId, manual_transcript: isManualYoutube },
       segments: extracted.segments,
-    });
+    };
+    const { data: existing } = await supabase.from("sources")
+      .select("id")
+      .eq("study_set_id", studySetId)
+      .eq("source_type", "youtube")
+      .maybeSingle();
+    const { error } = existing
+      ? await supabase.from("sources").update(values).eq("id", existing.id)
+      : await supabase.from("sources").insert({ study_set_id: studySetId, source_type: "youtube", ...values });
     if (error) throw new Error("Could not save YouTube source.");
   } else if (source.type === "text") {
-    const { error } = await supabase.from("sources").insert({
-      study_set_id: studySetId,
-      source_type: "text",
-      metadata: extracted.metadata,
-      segments: extracted.segments,
-    });
+    const values = { metadata: extracted.metadata, segments: extracted.segments };
+    const { data: existing } = await supabase.from("sources")
+      .select("id")
+      .eq("study_set_id", studySetId)
+      .eq("source_type", "text")
+      .maybeSingle();
+    const { error } = existing
+      ? await supabase.from("sources").update(values).eq("id", existing.id)
+      : await supabase.from("sources").insert({ study_set_id: studySetId, source_type: "text", ...values });
     if (error) throw new Error("Could not save text source.");
   } else {
     // For file sources: files were already uploaded in createStudySet.
@@ -257,7 +290,7 @@ export async function saveExtractedSource(
       // Find the existing source record to get the path
       const { data: existingSource } = await supabase
         .from("sources")
-        .select("metadata")
+        .select("id, metadata")
         .eq("study_set_id", studySetId)
         .eq("source_type", "file")
         .eq("filename", file.name)
@@ -265,13 +298,14 @@ export async function saveExtractedSource(
 
       const path = existingSource?.metadata?.path ?? `${userId}/${studySetId}/${crypto.randomUUID()}-${safeFileName(file.name)}`;
 
-      const { error } = await supabase.from("sources").insert({
-        study_set_id: studySetId,
-        source_type: "file",
+      const values = {
         filename: file.name,
         metadata: { ...extracted.metadata, path, size: file.size, content_type: contentType },
         segments: extracted.segments,
-      });
+      };
+      const { error } = existingSource
+        ? await supabase.from("sources").update(values).eq("id", existingSource.id)
+        : await supabase.from("sources").insert({ study_set_id: studySetId, source_type: "file", ...values });
       if (error) throw new Error(`Could not save ${file.name}.`);
     }
   }
@@ -336,26 +370,104 @@ export interface GenerateStudyMaterialInput {
   difficulty: Difficulty;
 }
 
+export interface GenerationProgress {
+  phase: "reading" | "summarizing" | "creating";
+  completed: number;
+  total: number;
+}
+
 /** Calls the generate-study-material Edge Function to create notes, flashcards, and quiz. */
 export async function generateStudyMaterial(
   input: GenerateStudyMaterialInput,
   accessToken: string,
+  onProgress?: (progress: GenerationProgress) => void,
 ): Promise<{ notes_id?: string; flashcards_id?: string; quizzes_id?: string }> {
-  const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/generate-study-material`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${accessToken}`,
-    },
-    body: JSON.stringify(input),
-  });
+  const endpoint = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/generate-study-material`;
+  const requestPhase = async (body: Record<string, unknown>) => {
+    let response: Response;
+    try {
+      response = await fetch(endpoint, {
+        method: "POST",
+        signal: AbortSignal.timeout(70_000),
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ ...input, ...body }),
+      });
+    } catch (cause) {
+      if (cause instanceof Error && cause.name === "TimeoutError") {
+        throw new Error("A file section took too long. Press Retry; completed sections will be reused.");
+      }
+      throw cause;
+    }
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || !result.success) {
+      const error = new Error(result.error || "Generation failed") as Error & { status?: number };
+      error.status = response.status;
+      throw error;
+    }
+    return result;
+  };
 
-  const result = await response.json();
-  if (!response.ok || !result.success) {
-    const error = result.error || "Generation failed";
-    const errorCode = result.error_code;
-    throw new Error(`${error}${errorCode ? ` (${errorCode})` : ""}`);
+  onProgress?.({ phase: "reading", completed: 0, total: 0 });
+  const start = await requestPhase({ phase: "start" });
+  const levels = Array.isArray(start.levels) ? start.levels as number[] : [];
+  const completedByLevel = (start.completed ?? {}) as Record<string, number[]>;
+  const totalTasks = levels.reduce((sum, count) => sum + count, 0);
+  let completedTasks = levels.reduce((sum, count, level) => {
+    const validCompleted = (completedByLevel[String(level)] ?? [])
+      .filter((index) => Number.isInteger(index) && index >= 0 && index < count);
+    return sum + new Set(validCompleted).size;
+  }, 0);
+
+  if (totalTasks > 0) {
+    onProgress?.({ phase: "summarizing", completed: completedTasks, total: totalTasks });
+    for (const [level, count] of levels.entries()) {
+      const done = new Set(completedByLevel[String(level)] ?? []);
+      let nextIndex = 0;
+      let failure: unknown;
+
+      const worker = async () => {
+        while (failure === undefined) {
+          const chunkIndex = nextIndex++;
+          if (chunkIndex >= count) return;
+          if (done.has(chunkIndex)) continue;
+
+          let lastError: unknown;
+          for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+              await requestPhase({ phase: "summarize", level, chunk_index: chunkIndex });
+              lastError = undefined;
+              break;
+            } catch (error) {
+              lastError = error;
+              const status = (error as { status?: number })?.status;
+              const retryable = status === 429 || status === 502 || status === 503 || error instanceof TypeError ||
+                (error instanceof Error && error.name === "TimeoutError");
+              if (!retryable || attempt === 2) break;
+              await new Promise((resolve) => setTimeout(resolve, 800 * (attempt + 1)));
+            }
+          }
+
+          if (lastError !== undefined) {
+            failure = lastError;
+            return;
+          }
+          done.add(chunkIndex);
+          completedTasks++;
+          onProgress?.({ phase: "summarizing", completed: completedTasks, total: totalTasks });
+        }
+      };
+
+      await Promise.all(Array.from({ length: Math.min(6, count) }, () => worker()));
+      if (failure !== undefined) throw failure;
+    }
   }
+
+  onProgress?.({ phase: "creating", completed: 0, total: 1 });
+  const result = await requestPhase({ phase: "finalize", final_level: levels.length ? levels.length - 1 : -1 });
+  onProgress?.({ phase: "creating", completed: 1, total: 1 });
   return { notes_id: result.notes_id, flashcards_id: result.flashcards_id, quizzes_id: result.quizzes_id };
 }
 

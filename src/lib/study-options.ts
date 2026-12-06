@@ -51,6 +51,11 @@ export const MAX_TEXT_CHARS = 100_000;
 export const MIN_TEXT_CHARS = 50;
 export const MAX_TITLE_CHARS = 120;
 
+/** Normalizes titles the same way as the per-user unique database index. */
+export function normalizeTitle(title: string): string {
+  return title.trim().toLowerCase();
+}
+
 export const ACCEPTED_EXTENSIONS = ["pdf", "pptx", "docx", "txt"] as const;
 export const ACCEPT_ATTRIBUTE = ".pdf,.pptx,.docx,.txt";
 
