@@ -50,6 +50,20 @@ export const studySetQuery = (id: string) =>
     },
   });
 
+export const studySetSourcesQuery = (studySetId: string) =>
+  queryOptions({
+    queryKey: ["study-set-sources", studySetId] as const,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("sources")
+        .select("id, source_type, url, filename, metadata, segments, created_at")
+        .eq("study_set_id", studySetId)
+        .order("created_at", { ascending: true });
+      if (error) throw new Error("Could not load sources.");
+      return data ?? [];
+    },
+  });
+
 export const studySetTitlesQuery = (userId: string) => queryOptions({
   queryKey: [...studySetKeys.all, "titles", userId] as const,
   queryFn: async () => {
